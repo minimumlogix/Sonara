@@ -1,0 +1,764 @@
+package com.example.ui.sheets
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.data.AssetMapper
+import com.example.model.BundledAsset
+import com.example.model.FrequencyBand
+import com.example.model.GradientPalettes
+import com.example.model.LayerBlendMode
+import com.example.model.LutPreset
+import com.example.model.ModTarget
+import com.example.model.ParticleType
+import com.example.model.ProgressBarStyle
+import com.example.model.SonoraProject
+import com.example.model.SpectrumLayer
+import com.example.model.SpectrumType
+import com.example.model.TurntableStyle
+import com.example.ui.components.PrecisionSlider
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.SelectablePill
+import com.example.ui.theme.InterFontFamily
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.SonoraColors
+
+@Composable
+fun MediaToolSheet(
+    project: SonoraProject,
+    onUpdate: (SonoraProject) -> Unit,
+    onPickBackgroundPhoto: () -> Unit,
+    onPickCoverPhoto: () -> Unit,
+) {
+    val isInspection = LocalInspectionMode.current
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = onPickBackgroundPhoto,
+                colors = ButtonDefaults.buttonColors(containerColor = SonoraColors.BgElevatedHigh),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Outlined.PhotoLibrary, null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Import BG", fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = onPickCoverPhoto,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Import Cover", fontSize = 12.sp, color = SonoraColors.TextPrimary)
+            }
+        }
+
+        SectionHeader(title = "Offline Library")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(BundledAsset.entries) { asset ->
+                val selected = project.media.customBackgroundUri == null && project.media.backgroundAssetId == asset.id
+                val res = AssetMapper.drawableResFor(asset.id)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .width(86.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SonoraColors.BgSurface)
+                        .border(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) SonoraColors.AccentPrimary else SonoraColors.BorderHairline,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .clickable {
+                            onUpdate(
+                                project.copy(
+                                    media = project.media.copy(
+                                        backgroundAssetId = asset.id,
+                                        customBackgroundUri = null,
+                                    ),
+                                ),
+                            )
+                        }
+                        .padding(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(SonoraColors.BgCanvas),
+                    ) {
+                        if (res != 0) {
+                            val previewPainter = if (isInspection) painterResource(res) else null
+                            AsyncImage(
+                                model = res,
+                                contentDescription = asset.label,
+                                placeholder = previewPainter,
+                                error = previewPainter,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxWidth().height(50.dp),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = asset.label,
+                        fontSize = 10.sp,
+                        color = if (selected) SonoraColors.TextPrimary else SonoraColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        PrecisionSlider(
+            label = "Background Blur",
+            value = project.media.backgroundBlur,
+            defaultValue = 0.28f,
+            range = 0f..1f,
+            onValueChange = { onUpdate(project.copy(media = project.media.copy(backgroundBlur = it))) },
+        )
+        PrecisionSlider(
+            label = "Background Dim",
+            value = project.media.backgroundDim,
+            defaultValue = 0.36f,
+            range = 0f..0.85f,
+            onValueChange = { onUpdate(project.copy(media = project.media.copy(backgroundDim = it))) },
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Show Album Frame", fontSize = 13.sp, color = SonoraColors.TextPrimary)
+            Switch(
+                checked = project.media.showCoverFrame,
+                onCheckedChange = { onUpdate(project.copy(media = project.media.copy(showCoverFrame = it))) },
+                colors = SwitchDefaults.colors(checkedTrackColor = SonoraColors.AccentPrimary),
+            )
+        }
+        if (project.media.showCoverFrame) {
+            PrecisionSlider(
+                label = "Cover Scale",
+                value = project.media.coverScale,
+                defaultValue = 1.0f,
+                range = 0.5f..1.8f,
+                unit = "×",
+                onValueChange = { onUpdate(project.copy(media = project.media.copy(coverScale = it))) },
+            )
+            PrecisionSlider(
+                label = "Corner Radius",
+                value = project.media.coverCornerRadius,
+                defaultValue = 24f,
+                range = 0f..80f,
+                unit = "dp",
+                decimals = 0,
+                onValueChange = { onUpdate(project.copy(media = project.media.copy(coverCornerRadius = it))) },
+            )
+        }
+    }
+}
+
+@Composable
+fun SpectrumToolSheet(
+    project: SonoraProject,
+    activeLayerIndex: Int,
+    onSelectLayerIndex: (Int) -> Unit,
+    onUpdate: (SonoraProject) -> Unit,
+    onOpenModulation: (ModTarget) -> Unit,
+) {
+    val safeIdx = activeLayerIndex.coerceIn(0, (project.spectrumLayers.size - 1).coerceAtLeast(0))
+    val layer = project.spectrumLayers.getOrNull(safeIdx) ?: return
+    val boundTargets = project.modulations.map { it.target }.toSet()
+
+    fun updateLayer(transform: (SpectrumLayer) -> SpectrumLayer) {
+        val next = project.spectrumLayers.toMutableList()
+        next[safeIdx] = transform(next[safeIdx])
+        onUpdate(project.copy(spectrumLayers = next))
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Multi-layer strip
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                items(project.spectrumLayers.size) { idx ->
+                    val item = project.spectrumLayers[idx]
+                    SelectablePill(
+                        label = "${item.type.shortTag} ${idx + 1}",
+                        selected = idx == safeIdx,
+                        onClick = { onSelectLayerIndex(idx) },
+                        accent = SonoraColors.AccentReactive,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            IconButton(
+                onClick = {
+                    val newLayer = SpectrumLayer(
+                        name = "Spectrum ${project.spectrumLayers.size + 1}",
+                        type = SpectrumType.LINEAR_BARS,
+                        offsetY = 0.22f,
+                        opacity = 0.85f,
+                    )
+                    onUpdate(project.copy(spectrumLayers = project.spectrumLayers + newLayer))
+                    onSelectLayerIndex(project.spectrumLayers.size)
+                },
+            ) {
+                Icon(Icons.Rounded.Add, "Add visualizer layer", tint = SonoraColors.AccentReactive)
+            }
+        }
+
+        SectionHeader(title = "Visualizer Engine (12)")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(SpectrumType.entries) { type ->
+                SelectablePill(
+                    label = type.label,
+                    selected = layer.type == type,
+                    onClick = { updateLayer { it.copy(type = type) } },
+                )
+            }
+        }
+
+        SectionHeader(title = "Gradient Palette")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(GradientPalettes.presets) { (name, pair) ->
+                val selected = layer.startColorHex == pair.first && layer.endColorHex == pair.second
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SonoraColors.BgSurface)
+                        .border(
+                            1.dp,
+                            if (selected) SonoraColors.AccentPrimary else SonoraColors.BorderHairline,
+                            RoundedCornerShape(8.dp),
+                        )
+                        .clickable { updateLayer { it.copy(startColorHex = pair.first, endColorHex = pair.second) } }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(Color(pair.first), Color(pair.second)))),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(name, fontSize = 11.sp, color = SonoraColors.TextPrimary)
+                }
+            }
+        }
+
+        SectionHeader(title = "Reactive Band & Blend Mode")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(FrequencyBand.entries) { band ->
+                SelectablePill(
+                    label = band.label,
+                    selected = layer.reactiveBand == band,
+                    accent = SonoraColors.AccentReactive,
+                    onClick = { updateLayer { it.copy(reactiveBand = band) } },
+                )
+            }
+            items(LayerBlendMode.entries) { mode ->
+                SelectablePill(
+                    label = mode.badge,
+                    selected = layer.blendMode == mode,
+                    onClick = { updateLayer { it.copy(blendMode = mode) } },
+                )
+            }
+        }
+
+        PrecisionSlider(
+            label = "Reactivity",
+            value = layer.reactivity,
+            defaultValue = 0.85f,
+            range = 0.1f..1.8f,
+            isAudioBound = ModTarget.SPECTRUM_SCALE in boundTargets,
+            onModulateClick = { onOpenModulation(ModTarget.SPECTRUM_SCALE) },
+            onValueChange = { v -> updateLayer { it.copy(reactivity = v) } },
+        )
+        PrecisionSlider(
+            label = "Bar Count",
+            value = layer.barCount.toFloat(),
+            defaultValue = 56f,
+            range = 16f..96f,
+            decimals = 0,
+            onValueChange = { v -> updateLayer { it.copy(barCount = v.toInt()) } },
+        )
+        PrecisionSlider(
+            label = "Glow Intensity",
+            value = layer.glowIntensity,
+            defaultValue = 0.65f,
+            range = 0f..1.5f,
+            isAudioBound = ModTarget.BLOOM in boundTargets,
+            onModulateClick = { onOpenModulation(ModTarget.BLOOM) },
+            onValueChange = { v -> updateLayer { it.copy(glowIntensity = v) } },
+        )
+        PrecisionSlider(
+            label = "Scale",
+            value = layer.scale,
+            defaultValue = 1.0f,
+            range = 0.4f..1.8f,
+            unit = "×",
+            onValueChange = { v -> updateLayer { it.copy(scale = v) } },
+        )
+        PrecisionSlider(
+            label = "Vertical Position",
+            value = layer.offsetY,
+            defaultValue = 0f,
+            range = -0.4f..0.4f,
+            onValueChange = { v -> updateLayer { it.copy(offsetY = v) } },
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Mirror Symmetry", fontSize = 13.sp, color = SonoraColors.TextPrimary)
+            Switch(
+                checked = layer.mirror,
+                onCheckedChange = { m -> updateLayer { it.copy(mirror = m) } },
+                colors = SwitchDefaults.colors(checkedTrackColor = SonoraColors.AccentReactive),
+            )
+        }
+    }
+}
+
+@Composable
+fun FxToolSheet(
+    project: SonoraProject,
+    onUpdate: (SonoraProject) -> Unit,
+    onOpenModulation: (ModTarget) -> Unit,
+) {
+    val boundTargets = project.modulations.map { it.target }.toSet()
+    val fx = project.fx
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionHeader(title = "Atmosphere Particles")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(ParticleType.entries) { p ->
+                SelectablePill(
+                    label = p.label,
+                    selected = fx.particleType == p,
+                    accent = SonoraColors.AccentReactive,
+                    onClick = { onUpdate(project.copy(fx = fx.copy(particleType = p))) },
+                )
+            }
+        }
+        if (fx.particleType != ParticleType.NONE) {
+            PrecisionSlider(
+                label = "Particle Density",
+                value = fx.particleDensity,
+                defaultValue = 0.55f,
+                range = 0.05f..1f,
+                onValueChange = { onUpdate(project.copy(fx = fx.copy(particleDensity = it))) },
+            )
+            PrecisionSlider(
+                label = "Particle Speed",
+                value = fx.particleSpeed,
+                defaultValue = 0.45f,
+                range = 0.1f..1.5f,
+                isAudioBound = ModTarget.PARTICLE_SPEED in boundTargets,
+                onModulateClick = { onOpenModulation(ModTarget.PARTICLE_SPEED) },
+                onValueChange = { onUpdate(project.copy(fx = fx.copy(particleSpeed = it))) },
+            )
+        }
+
+        SectionHeader(title = "Optics & Motion FX")
+        PrecisionSlider(
+            label = "Bloom Glow",
+            value = fx.bloom,
+            defaultValue = 0.55f,
+            range = 0f..1.5f,
+            isAudioBound = ModTarget.BLOOM in boundTargets,
+            onModulateClick = { onOpenModulation(ModTarget.BLOOM) },
+            onValueChange = { onUpdate(project.copy(fx = fx.copy(bloom = it))) },
+        )
+        PrecisionSlider(
+            label = "Camera Shake",
+            value = fx.cameraShake,
+            defaultValue = 0.18f,
+            range = 0f..1f,
+            isAudioBound = ModTarget.SHAKE in boundTargets,
+            onModulateClick = { onOpenModulation(ModTarget.SHAKE) },
+            onValueChange = { onUpdate(project.copy(fx = fx.copy(cameraShake = it))) },
+        )
+        PrecisionSlider(
+            label = "Beat Zoom",
+            value = fx.beatZoom,
+            defaultValue = 0.25f,
+            range = 0f..1f,
+            isAudioBound = ModTarget.BG_SCALE in boundTargets,
+            onModulateClick = { onOpenModulation(ModTarget.BG_SCALE) },
+            onValueChange = { onUpdate(project.copy(fx = fx.copy(beatZoom = it))) },
+        )
+        PrecisionSlider(
+            label = "Film Grain",
+            value = fx.filmGrain,
+            defaultValue = 0.16f,
+            range = 0f..1f,
+            onValueChange = { onUpdate(project.copy(fx = fx.copy(filmGrain = it))) },
+        )
+        PrecisionSlider(
+            label = "Vignette",
+            value = fx.vignette,
+            defaultValue = 0.42f,
+            range = 0f..1f,
+            onValueChange = { onUpdate(project.copy(fx = fx.copy(vignette = it))) },
+        )
+        PrecisionSlider(
+            label = "Chromatic Aberration",
+            value = fx.chromaticAberration,
+            defaultValue = 0.12f,
+            range = 0f..1f,
+            isAudioBound = ModTarget.CHROMATIC in boundTargets,
+            onModulateClick = { onOpenModulation(ModTarget.CHROMATIC) },
+            onValueChange = { onUpdate(project.copy(fx = fx.copy(chromaticAberration = it))) },
+        )
+        PrecisionSlider(
+            label = "VHS Scanlines",
+            value = fx.vhsScanlines,
+            defaultValue = 0f,
+            range = 0f..1f,
+            onValueChange = { onUpdate(project.copy(fx = fx.copy(vhsScanlines = it))) },
+        )
+
+        SectionHeader(title = "Color Grading LUTs")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(LutPreset.entries) { lut ->
+                SelectablePill(
+                    label = lut.label,
+                    selected = fx.lutPreset == lut,
+                    onClick = { onUpdate(project.copy(fx = fx.copy(lutPreset = lut))) },
+                )
+            }
+        }
+        PrecisionSlider(
+            label = "Temperature",
+            value = fx.temperature,
+            defaultValue = 0f,
+            range = -1f..1f,
+            onValueChange = { onUpdate(project.copy(fx = fx.copy(temperature = it))) },
+        )
+    }
+}
+
+@Composable
+fun WidgetsToolSheet(
+    project: SonoraProject,
+    onUpdate: (SonoraProject) -> Unit,
+    onSaveTemplate: () -> Unit,
+) {
+    val w = project.widgets
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Track Info Card", fontSize = 13.sp, color = SonoraColors.TextPrimary)
+            Switch(
+                checked = w.showTrackCard,
+                onCheckedChange = { onUpdate(project.copy(widgets = w.copy(showTrackCard = it))) },
+                colors = SwitchDefaults.colors(checkedTrackColor = SonoraColors.AccentPrimary),
+            )
+        }
+        if (w.showTrackCard) {
+            OutlinedTextField(
+                value = w.trackTitle,
+                onValueChange = { onUpdate(project.copy(widgets = w.copy(trackTitle = it))) },
+                label = { Text("Track Title") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = w.artistName,
+                onValueChange = { onUpdate(project.copy(widgets = w.copy(artistName = it))) },
+                label = { Text("Artist Name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        SectionHeader(title = "Turntable / Deck Rig")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TurntableStyle.entries.forEach { style ->
+                SelectablePill(
+                    label = style.label,
+                    selected = w.turntableStyle == style,
+                    onClick = { onUpdate(project.copy(widgets = w.copy(turntableStyle = style))) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        SectionHeader(title = "Progress Bar Style")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(ProgressBarStyle.entries) { style ->
+                SelectablePill(
+                    label = style.label,
+                    selected = w.progressBarStyle == style,
+                    onClick = { onUpdate(project.copy(widgets = w.copy(progressBarStyle = style))) },
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Show Song Timer", fontSize = 13.sp, color = SonoraColors.TextPrimary)
+            Switch(
+                checked = w.showTimer,
+                onCheckedChange = { onUpdate(project.copy(widgets = w.copy(showTimer = it))) },
+                colors = SwitchDefaults.colors(checkedTrackColor = SonoraColors.AccentPrimary),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Remaining Countdown (-01:24)", fontSize = 13.sp, color = SonoraColors.TextPrimary)
+            Switch(
+                checked = w.showRemainingTime,
+                onCheckedChange = { onUpdate(project.copy(widgets = w.copy(showRemainingTime = it))) },
+                colors = SwitchDefaults.colors(checkedTrackColor = SonoraColors.AccentPrimary),
+            )
+        }
+
+        OutlinedButton(
+            onClick = onSaveTemplate,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Rounded.Save, null, tint = SonoraColors.AccentReactive, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Save Layout as .sntpl Template", color = SonoraColors.AccentReactive)
+        }
+    }
+}
+
+@Composable
+fun LayersToolSheet(
+    project: SonoraProject,
+    activeLayerIndex: Int,
+    onSelectLayerIndex: (Int) -> Unit,
+    onUpdate: (SonoraProject) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionHeader(
+            title = "Compositor Stack (${project.spectrumLayers.size})",
+            trailing = {
+                Text(
+                    text = "+ Add",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 11.sp,
+                    color = SonoraColors.AccentReactive,
+                    modifier = Modifier
+                        .clickable {
+                            val newLayer = SpectrumLayer(
+                                name = "Layer ${project.spectrumLayers.size + 1}",
+                                type = SpectrumType.MIRRORED_BARS,
+                                opacity = 0.85f,
+                            )
+                            onUpdate(project.copy(spectrumLayers = project.spectrumLayers + newLayer))
+                            onSelectLayerIndex(project.spectrumLayers.size)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            },
+        )
+
+        project.spectrumLayers.forEachIndexed { idx, layer ->
+            val active = idx == activeLayerIndex
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (active) SonoraColors.AccentPrimarySoft else SonoraColors.BgSurface)
+                    .border(
+                        1.dp,
+                        if (active) SonoraColors.AccentPrimary else SonoraColors.BorderHairline,
+                        RoundedCornerShape(12.dp),
+                    )
+                    .clickable { onSelectLayerIndex(idx) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(
+                            Brush.linearGradient(listOf(Color(layer.startColorHex), Color(layer.endColorHex))),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.GraphicEq, null, tint = SonoraColors.BgCanvas, modifier = Modifier.size(16.dp))
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = layer.name,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                        color = SonoraColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = layer.blendMode.badge,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 9.sp,
+                            color = SonoraColors.AccentReactive,
+                        )
+                        Text(
+                            text = layer.type.label,
+                            fontSize = 10.sp,
+                            color = SonoraColors.TextMuted,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        val list = project.spectrumLayers.toMutableList()
+                        list[idx] = layer.copy(visible = !layer.visible)
+                        onUpdate(project.copy(spectrumLayers = list))
+                    },
+                ) {
+                    Icon(
+                        if (layer.visible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                        "Toggle visibility",
+                        tint = if (layer.visible) SonoraColors.TextSecondary else SonoraColors.TextMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        val list = project.spectrumLayers.toMutableList()
+                        list[idx] = layer.copy(locked = !layer.locked)
+                        onUpdate(project.copy(spectrumLayers = list))
+                    },
+                ) {
+                    Icon(
+                        if (layer.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                        "Lock layer",
+                        tint = if (layer.locked) SonoraColors.StatusWarning else SonoraColors.TextMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                if (idx > 0) {
+                    IconButton(
+                        onClick = {
+                            val list = project.spectrumLayers.toMutableList()
+                            val temp = list[idx - 1]
+                            list[idx - 1] = list[idx]
+                            list[idx] = temp
+                            onUpdate(project.copy(spectrumLayers = list))
+                            onSelectLayerIndex(idx - 1)
+                        },
+                    ) {
+                        Icon(Icons.Rounded.ArrowUpward, "Move up", tint = SonoraColors.TextSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+                if (idx < project.spectrumLayers.lastIndex) {
+                    IconButton(
+                        onClick = {
+                            val list = project.spectrumLayers.toMutableList()
+                            val temp = list[idx + 1]
+                            list[idx + 1] = list[idx]
+                            list[idx] = temp
+                            onUpdate(project.copy(spectrumLayers = list))
+                            onSelectLayerIndex(idx + 1)
+                        },
+                    ) {
+                        Icon(Icons.Rounded.ArrowDownward, "Move down", tint = SonoraColors.TextSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        val dup = layer.copy(id = java.util.UUID.randomUUID().toString(), name = "${layer.name} Copy")
+                        onUpdate(project.copy(spectrumLayers = project.spectrumLayers + dup))
+                    },
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, "Duplicate layer", tint = SonoraColors.TextSecondary, modifier = Modifier.size(16.dp))
+                }
+                if (project.spectrumLayers.size > 1) {
+                    IconButton(
+                        onClick = {
+                            val list = project.spectrumLayers.filterIndexed { i, _ -> i != idx }
+                            onUpdate(project.copy(spectrumLayers = list))
+                            onSelectLayerIndex(0)
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Delete, "Delete layer", tint = SonoraColors.StatusError, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
