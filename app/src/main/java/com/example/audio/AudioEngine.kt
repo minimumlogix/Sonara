@@ -11,6 +11,9 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
+import com.example.R
+import com.example.model.DEFAULT_NIGHT_RADIO_DURATION_MS
+import com.example.model.DEFAULT_NIGHT_RADIO_URI
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,16 +61,29 @@ class AudioEngine(private val context: Context) {
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
-    private val _durationMs = MutableStateFlow(64_000L)
+    private val _durationMs = MutableStateFlow(DEFAULT_NIGHT_RADIO_DURATION_MS)
     val durationMs: StateFlow<Long> = _durationMs.asStateFlow()
 
     private val _fft = MutableStateFlow(FftSnapshot())
     val fft: StateFlow<FftSnapshot> = _fft.asStateFlow()
 
+    @Volatile
+    private var isScrubbing = false
+
+    @Volatile
+    private var lastSeekTargetMs = -1L
+
+    @Volatile
+    private var lastSeekWallMs = 0L
+
     private val sampleRate = 22050
     private var pcmPhase = 0L
 
-    fun loadAudioUri(uriString: String?, durationFallbackMs: Long = 64_000L) {
+    fun setScrubbing(scrubbing: Boolean) {
+        isScrubbing = scrubbing
+    }
+
+    fun loadAudioUri(uriString: String?, durationFallbackMs: Long = DEFAULT_NIGHT_RADIO_DURATION_MS) {
         if (uriString == currentUriString && mediaPlayer != null) return
         stop()
         currentUriString = uriString
@@ -79,7 +95,6 @@ class AudioEngine(private val context: Context) {
         }
 
         try {
-            val uri = Uri.parse(uriString)
             val player = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -87,7 +102,16 @@ class AudioEngine(private val context: Context) {
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build(),
                 )
-                setDataSource(context, uri)
+                if (uriString == DEFAULT_NIGHT_RADIO_URI) {
+                    val afd = context.resources.openRawResourceFd(R.raw.night_radio)
+                    try {
+                        setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    } finally {
+                        afd.close()
+                    }
+                } else {
+                    setDataSource(context, Uri.parse(uriString))
+                }
                 isLooping = true
                 prepare()
             }
@@ -142,31 +166,38 @@ class AudioEngine(private val context: Context) {
             while (isActive && _isPlaying.value) {
                 val dur = _durationMs.value.coerceAtLeast(1000L)
                 if (usingRealFile && mediaPlayer != null) {
-                    tMs = runCatching { mediaPlayer?.currentPosition?.toLong() ?: tMs }.getOrDefault(tMs)
-                    if (!loop && tMs >= dur - 80L) {
-                        pause()
-                        break
+                    val nowWall = System.currentTimeMillis()
+                    if (!isScrubbing && nowWall - lastSeekWallMs > 180L) {
+                        tMs = runCatching { mediaPlayer?.currentPosition?.toLong() ?: tMs }.getOrDefault(tMs)
+                        if (!loop && tMs >= dur - 80L) {
+                            pause()
+                            break
+                        }
+                        _positionMs.value = tMs.coerceIn(0L, dur)
+                    } else if (lastSeekTargetMs >= 0L) {
+                        tMs = lastSeekTargetMs
                     }
                     // Synthesize synced spectral envelope matching playback time for smooth visual reactivity
                     // (avoiding privileged RECORD_AUDIO permission for system Visualizer API)
                     fillMusicalPreviewPcm(pcmFrame, tMs / 1000.0, ambientNoiseMix)
-                    _positionMs.value = tMs.coerceIn(0L, dur)
                     _fft.value = fftAnalyzer.processSamples(pcmFrame)
                     delay(16L)
                 } else {
-                    val elapsed = System.currentTimeMillis() - startWall
-                    val nextPos = startPos + elapsed
-                    tMs = if (loop) nextPos % dur else nextPos.coerceAtMost(dur)
-                    if (!loop && nextPos >= dur) {
-                        pause()
-                        break
+                    if (!isScrubbing) {
+                        val elapsed = System.currentTimeMillis() - startWall
+                        val nextPos = startPos + elapsed
+                        tMs = if (loop) nextPos % dur else nextPos.coerceAtMost(dur)
+                        if (!loop && nextPos >= dur) {
+                            pause()
+                            break
+                        }
+                        _positionMs.value = tMs
                     }
                     fillMusicalPreviewPcm(pcmFrame, tMs / 1000.0, ambientNoiseMix)
                     for (i in pcmFrame.indices) {
                         shortOut[i] = (pcmFrame[i] * 14000f).toInt().coerceIn(-32767, 32767).toShort()
                     }
                     runCatching { synthTrack?.write(shortOut, 0, shortOut.size, AudioTrack.WRITE_NON_BLOCKING) }
-                    _positionMs.value = tMs
                     _fft.value = fftAnalyzer.processSamples(pcmFrame)
                     frameIdx++
                     delay(16L)
@@ -182,16 +213,29 @@ class AudioEngine(private val context: Context) {
         runCatching { synthTrack?.pause() }
     }
 
+    fun previewScrubFft(ms: Long) {
+        val clamped = ms.coerceIn(0L, _durationMs.value.coerceAtLeast(1000L))
+        val pcm = FloatArray(512)
+        fillMusicalPreviewPcm(pcm, clamped / 1000.0, 0.04f)
+        _fft.value = fftAnalyzer.processSamples(pcm, attack = 0.65f, release = 0.35f)
+    }
+
     fun seekTo(ms: Long) {
         val clamped = ms.coerceIn(0L, _durationMs.value.coerceAtLeast(1000L))
+        lastSeekTargetMs = clamped
+        lastSeekWallMs = System.currentTimeMillis()
         _positionMs.value = clamped
         if (usingRealFile) {
-            runCatching { mediaPlayer?.seekTo(clamped.toInt()) }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    mediaPlayer?.seekTo(clamped, MediaPlayer.SEEK_CLOSEST)
+                } else {
+                    mediaPlayer?.seekTo(clamped.toInt())
+                }
+            }
         }
-        // Update FFT frame immediately while scrubbing
-        val pcm = FloatArray(512)
-        fillMusicalPreviewPcm(pcm, clamped / 1000.0, 0.08f)
-        _fft.value = fftAnalyzer.processSamples(pcm, attack = 0.7f, release = 0.4f)
+        // Update FFT frame immediately after seek commit
+        previewScrubFft(clamped)
     }
 
     /** Computes an idle breathing FFT snapshot when paused so the canvas stays alive and tactile. */
@@ -249,7 +293,7 @@ class AudioEngine(private val context: Context) {
 
     /** Generates a real warm lo-fi ambient synth chord + kick/hihat pulse for offline preview. */
     private fun fillMusicalPreviewPcm(out: FloatArray, timeSec: Double, noiseMix: Float) {
-        val bpm = 92.0
+        val bpm = if (currentUriString == DEFAULT_NIGHT_RADIO_URI) 108.0 else 92.0
         val beatDur = 60.0 / bpm
         val barIdx = ((timeSec / (beatDur * 4.0)).toInt()) % 4
         val roots = doubleArrayOf(110.0, 87.31, 130.81, 98.0) // Am - F - C - G

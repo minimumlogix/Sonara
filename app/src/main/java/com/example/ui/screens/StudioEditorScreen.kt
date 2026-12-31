@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -15,7 +17,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,16 +72,16 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,6 +135,8 @@ fun StudioEditorScreen(
     onTogglePlay: () -> Unit,
     onToggleLoop: () -> Unit,
     onSeek: (Long) -> Unit,
+    onScrubStateChange: (Boolean) -> Unit = {},
+    onScrubPreview: (Long) -> Unit = {},
     onOpenExport: () -> Unit,
     onPickBackgroundPhoto: () -> Unit,
     onPickCoverPhoto: () -> Unit,
@@ -143,6 +156,41 @@ fun StudioEditorScreen(
     var showRatioMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var modDialogTarget by remember { mutableStateOf<ModTarget?>(null) }
+
+    // Decoupled scrub state so MediaPlayer polling never fights the user's finger while dragging
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPositionMs by remember { mutableLongStateOf(positionMs) }
+    val displayPositionMs = if (isScrubbing) scrubPositionMs else positionMs
+    val currentHaptic = LocalHapticFeedback.current
+    var lastCrossedLyricId by remember { mutableStateOf<String?>(null) }
+
+    fun handleScrubStart(initialMs: Long) {
+        if (!isScrubbing) {
+            isScrubbing = true
+            onScrubStateChange(true)
+            if (hapticsEnabled) currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        scrubPositionMs = initialMs
+        lastCrossedLyricId = project.lyrics.lines.lastOrNull { it.timestampMs <= initialMs }?.id
+    }
+
+    fun handleScrubMove(nextMs: Long) {
+        scrubPositionMs = nextMs
+        val crossedId = project.lyrics.lines.lastOrNull { it.timestampMs <= nextMs }?.id
+        if (crossedId != null && crossedId != lastCrossedLyricId) {
+            lastCrossedLyricId = crossedId
+            if (hapticsEnabled) currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        onScrubPreview(nextMs)
+    }
+
+    fun handleScrubEnd(finalMs: Long) {
+        scrubPositionMs = finalMs
+        onSeek(finalMs)
+        isScrubbing = false
+        onScrubStateChange(false)
+        if (hapticsEnabled) currentHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
 
     fun handleRemoveElement(selection: CanvasSelection) {
         when (selection) {
@@ -307,7 +355,7 @@ fun StudioEditorScreen(
             LiveStudioCanvas(
                 project = project,
                 fft = fft,
-                positionMs = positionMs,
+                positionMs = displayPositionMs,
                 timeSec = timeSec,
                 showGrid = showGrid,
                 showSafeZones = showSafeZones,
@@ -411,21 +459,23 @@ fun StudioEditorScreen(
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "${formatTimecode(positionMs)} / ${formatTimecode(project.audio.durationMs)}",
+                        text = "${formatTimecode(displayPositionMs)} / ${formatTimecode(project.audio.durationMs)}",
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 11.sp,
-                        color = SonoraColors.TextPrimary,
+                        color = if (isScrubbing) SonoraColors.AccentReactive else SonoraColors.TextPrimary,
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Slider(
-                        value = (positionMs.toFloat() / project.audio.durationMs.coerceAtLeast(1000L)).coerceIn(0f, 1f),
-                        onValueChange = { onSeek((it * project.audio.durationMs).toLong()) },
-                        modifier = Modifier.weight(1f),
-                        colors = SliderDefaults.colors(
-                            thumbColor = SonoraColors.AccentReactive,
-                            activeTrackColor = SonoraColors.AccentReactive,
-                            inactiveTrackColor = SonoraColors.BgElevatedHigh,
-                        ),
+                    SmoothScrubBar(
+                        positionMs = displayPositionMs,
+                        durationMs = project.audio.durationMs,
+                        isScrubbing = isScrubbing,
+                        lyricMarkersMs = project.lyrics.lines.map { it.timestampMs },
+                        onScrubStart = ::handleScrubStart,
+                        onScrubMove = ::handleScrubMove,
+                        onScrubEnd = ::handleScrubEnd,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("transport_scrub_bar"),
                     )
                     IconButton(onClick = onToggleLoop) {
                         Icon(
@@ -452,8 +502,11 @@ fun StudioEditorScreen(
                 ) {
                     MultiTrackTimelinePanel(
                         project = project,
-                        positionMs = positionMs,
-                        onSeek = onSeek,
+                        positionMs = displayPositionMs,
+                        isScrubbing = isScrubbing,
+                        onScrubStart = ::handleScrubStart,
+                        onScrubMove = ::handleScrubMove,
+                        onScrubEnd = ::handleScrubEnd,
                     )
                 }
             }
@@ -469,7 +522,7 @@ fun StudioEditorScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 290.dp)
+                        .heightIn(max = 320.dp)
                         .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                         .background(SonoraColors.BgElevated)
                         .border(
@@ -524,7 +577,7 @@ fun StudioEditorScreen(
                             )
                             StudioTool.LYRICS -> LyricsToolSheet(
                                 project = project,
-                                positionMs = positionMs,
+                                positionMs = displayPositionMs,
                                 isPlaying = isPlaying,
                                 hapticsEnabled = hapticsEnabled,
                                 onTogglePlay = onTogglePlay,
@@ -683,13 +736,190 @@ private fun MiniFftMeter(label: String, level: Float) {
 }
 
 @Composable
+private fun SmoothScrubBar(
+    positionMs: Long,
+    durationMs: Long,
+    isScrubbing: Boolean,
+    lyricMarkersMs: List<Long>,
+    onScrubStart: (Long) -> Unit,
+    onScrubMove: (Long) -> Unit,
+    onScrubEnd: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val safeDur = durationMs.coerceAtLeast(1000L)
+    val fraction = (positionMs.toFloat() / safeDur).coerceIn(0f, 1f)
+    val density = LocalDensity.current
+
+    val trackHeight by animateDpAsState(
+        targetValue = if (isScrubbing) 7.dp else 3.5.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+        label = "scrub_track_h",
+    )
+    val thumbRadius by animateDpAsState(
+        targetValue = if (isScrubbing) 8.5.dp else 5.dp,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
+        label = "scrub_thumb_r",
+    )
+    val haloAlpha by animateFloatAsState(
+        targetValue = if (isScrubbing) 0.34f else 0f,
+        animationSpec = spring(stiffness = 400f),
+        label = "scrub_halo_a",
+    )
+
+    val latestStart by rememberUpdatedState(onScrubStart)
+    val latestMove by rememberUpdatedState(onScrubMove)
+    val latestEnd by rememberUpdatedState(onScrubEnd)
+    val latestDur by rememberUpdatedState(safeDur)
+    var dragMs by remember { mutableLongStateOf(positionMs) }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .height(48.dp)
+            .pointerInput(safeDur) {
+                detectTapGestures { offset ->
+                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val target = (frac * latestDur).toLong()
+                    latestEnd(target)
+                }
+            }
+            .pointerInput(safeDur) {
+                detectHorizontalDragGestures(
+                    onDragStart = { startOffset ->
+                        val frac = (startOffset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        dragMs = (frac * latestDur).toLong()
+                        latestStart(dragMs)
+                    },
+                    onDragCancel = {
+                        latestEnd(dragMs)
+                    },
+                    onDragEnd = {
+                        latestEnd(dragMs)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        dragMs = (frac * latestDur).toLong()
+                        latestMove(dragMs)
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val barWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val trackHeightPx = with(density) { trackHeight.toPx() }
+        val thumbRadiusPx = with(density) { thumbRadius.toPx() }
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val midY = size.height * 0.5f
+            val padX = thumbRadiusPx.coerceAtLeast(6f)
+            val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
+            val thumbX = padX + fraction * usableW
+
+            // Inactive track
+            drawLine(
+                color = SonoraColors.BgElevatedHigh,
+                start = Offset(padX, midY),
+                end = Offset(size.width - padX, midY),
+                strokeWidth = trackHeightPx,
+                cap = StrokeCap.Round,
+            )
+
+            // Subtle lyric marker ticks along the track
+            lyricMarkersMs.forEach { markerMs ->
+                val mf = (markerMs.toFloat() / safeDur).coerceIn(0f, 1f)
+                val mx = padX + mf * usableW
+                if (mx > thumbX + 3f) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = if (isScrubbing) 0.42f else 0.18f),
+                        radius = if (isScrubbing) 2.2f else 1.4f,
+                        center = Offset(mx, midY),
+                    )
+                }
+            }
+
+            // Active gradient played track
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(SonoraColors.AccentPrimary, SonoraColors.AccentReactive),
+                    startX = padX,
+                    endX = (thumbX).coerceAtLeast(padX + 1f),
+                ),
+                start = Offset(padX, midY),
+                end = Offset(thumbX, midY),
+                strokeWidth = trackHeightPx,
+                cap = StrokeCap.Round,
+            )
+
+            // Soft luminous halo ring while dragging
+            if (haloAlpha > 0.01f) {
+                drawCircle(
+                    color = SonoraColors.AccentReactive.copy(alpha = haloAlpha),
+                    radius = thumbRadiusPx * 1.9f,
+                    center = Offset(thumbX, midY),
+                )
+            }
+
+            // Crisp thumb knob
+            drawCircle(
+                color = if (isScrubbing) Color.White else SonoraColors.AccentReactive,
+                radius = thumbRadiusPx,
+                center = Offset(thumbX, midY),
+            )
+            if (isScrubbing) {
+                drawCircle(
+                    color = SonoraColors.AccentReactive,
+                    radius = thumbRadiusPx * 0.52f,
+                    center = Offset(thumbX, midY),
+                )
+            }
+        }
+
+        // Floating precision timecode bubble centered directly above the thumb
+        if (isScrubbing) {
+            val halfSpan = ((barWidthPx - with(density) { 56.dp.toPx() }) * 0.5f).coerceAtLeast(0f)
+            val bubbleOffsetX = ((fraction * 2f - 1f) * halfSpan).roundToInt()
+            Popup(
+                alignment = Alignment.TopCenter,
+                offset = IntOffset(
+                    x = bubbleOffsetX,
+                    y = with(density) { (-36.dp).roundToPx() },
+                ),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SonoraColors.BgElevated)
+                        .border(1.dp, SonoraColors.AccentReactive.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = formatTimecode(positionMs, showMillis = true),
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp,
+                        color = SonoraColors.AccentReactive,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MultiTrackTimelinePanel(
     project: SonoraProject,
     positionMs: Long,
-    onSeek: (Long) -> Unit,
+    isScrubbing: Boolean,
+    onScrubStart: (Long) -> Unit,
+    onScrubMove: (Long) -> Unit,
+    onScrubEnd: (Long) -> Unit,
 ) {
     val dur = project.audio.durationMs.coerceAtLeast(1000L)
     val playheadFrac = (positionMs.toFloat() / dur).coerceIn(0f, 1f)
+    val latestStart by rememberUpdatedState(onScrubStart)
+    val latestMove by rememberUpdatedState(onScrubMove)
+    val latestEnd by rememberUpdatedState(onScrubEnd)
+    var dragMs by remember { mutableLongStateOf(positionMs) }
 
     Column(
         modifier = Modifier
@@ -698,7 +928,7 @@ private fun MultiTrackTimelinePanel(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Lane 1: Audio Waveform + Beat Markers (Scrubbable!)
+        // Lane 1: Audio Waveform + Beat Markers (Smooth decoupled scrubbing!)
         TimelineLane(label = "AUDIO") {
             Canvas(
                 modifier = Modifier
@@ -706,15 +936,25 @@ private fun MultiTrackTimelinePanel(
                     .pointerInput(dur) {
                         detectTapGestures { offset ->
                             val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            onSeek((frac * dur).toLong())
+                            latestEnd((frac * dur).toLong())
                         }
                     }
                     .pointerInput(dur) {
-                        detectHorizontalDragGestures { change, _ ->
-                            change.consume()
-                            val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            onSeek((frac * dur).toLong())
-                        }
+                        detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                val frac = (startOffset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                dragMs = (frac * dur).toLong()
+                                latestStart(dragMs)
+                            },
+                            onDragCancel = { latestEnd(dragMs) },
+                            onDragEnd = { latestEnd(dragMs) },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                dragMs = (frac * dur).toLong()
+                                latestMove(dragMs)
+                            },
+                        )
                     },
             ) {
                 val peaks = project.audio.waveformPeaks
@@ -728,13 +968,19 @@ private fun MultiTrackTimelinePanel(
                         start = Offset(x, midY - h * 0.5f),
                         end = Offset(x, midY + h * 0.5f),
                         strokeWidth = (step * 0.55f).coerceAtLeast(2f),
+                        cap = StrokeCap.Round,
                     )
                 }
                 project.audio.beatMarkersMs.take(40).forEach { bMs ->
                     val bx = (bMs.toFloat() / dur).coerceIn(0f, 1f) * size.width
                     drawCircle(SonoraColors.StatusWarning.copy(alpha = 0.7f), 2f, Offset(bx, 4f))
                 }
-                drawLine(SonoraColors.TextPrimary, Offset(playheadFrac * size.width, 0f), Offset(playheadFrac * size.width, size.height), 2f)
+                drawLine(
+                    color = if (isScrubbing) SonoraColors.AccentReactive else SonoraColors.TextPrimary,
+                    start = Offset(playheadFrac * size.width, 0f),
+                    end = Offset(playheadFrac * size.width, size.height),
+                    strokeWidth = if (isScrubbing) 3f else 2f,
+                )
             }
         }
 

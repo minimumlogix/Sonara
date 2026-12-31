@@ -208,8 +208,8 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
                 fx = FxSettings(particleType = ParticleType.BOKEH, filmGrain = 0.25f, lutPreset = LutPreset.LOFI_WARM),
                 widgets = WidgetSettings(
                     showTrackCard = true,
-                    trackTitle = "Late Night Tape",
-                    artistName = "Lo-Fi Room",
+                    trackTitle = "Night Radio",
+                    artistName = "Sonora Studio",
                     turntableStyle = TurntableStyle.VINYL,
                     progressBarStyle = ProgressBarStyle.CIRCULAR_ARC,
                 ),
@@ -347,6 +347,10 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     fun pauseAudio() = audioEngine.pause()
 
     fun seekTo(ms: Long) = audioEngine.seekTo(ms)
+
+    fun setScrubbing(scrubbing: Boolean) = audioEngine.setScrubbing(scrubbing)
+
+    fun previewScrubFft(ms: Long) = audioEngine.previewScrubFft(ms)
 
     fun importBackgroundUri(uri: Uri) {
         val proj = _activeProject.value ?: return

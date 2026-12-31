@@ -238,10 +238,13 @@ data class LyricSettings(
     val dropShadow: Boolean = true,
 )
 
+const val DEFAULT_NIGHT_RADIO_URI = "raw://night_radio"
+const val DEFAULT_NIGHT_RADIO_DURATION_MS = 164_184L
+
 data class WidgetSettings(
     val showTrackCard: Boolean = true,
-    val trackTitle: String = "Midnight Signal",
-    val artistName: String = "Sonora Collective",
+    val trackTitle: String = "Night Radio",
+    val artistName: String = "Sonora Studio",
     val trackCardOffsetX: Float = 0f,
     val trackCardOffsetY: Float = -0.34f,
     val turntableOffsetX: Float = 0f,
@@ -254,11 +257,11 @@ data class WidgetSettings(
 )
 
 data class AudioSettings(
-    val audioUri: String? = null,
-    val audioFileName: String = "Synthesized Studio Preview",
-    val durationMs: Long = 64_000L,
+    val audioUri: String? = DEFAULT_NIGHT_RADIO_URI,
+    val audioFileName: String = "Night Radio.mp3",
+    val durationMs: Long = DEFAULT_NIGHT_RADIO_DURATION_MS,
     val trimStartMs: Long = 0L,
-    val trimEndMs: Long = 64_000L,
+    val trimEndMs: Long = DEFAULT_NIGHT_RADIO_DURATION_MS,
     val fadeInMs: Long = 1500L,
     val fadeOutMs: Long = 2500L,
     val fadeCurve: FadeCurve = FadeCurve.S_CURVE,
@@ -267,8 +270,8 @@ data class AudioSettings(
     val normalizeLufs: Boolean = true,
     val eqPreset: String = "Lo-Fi",
     val eqBands: List<Float> = listOf(2f, 3f, 2f, 0f, -1f, -2f, 0f, 1f, -1f, -2f),
-    val ambientNoise: NoiseType = NoiseType.VINYL_CRACKLE,
-    val ambientNoiseMix: Float = 0.14f,
+    val ambientNoise: NoiseType = NoiseType.NONE,
+    val ambientNoiseMix: Float = 0.0f,
     val waveformPeaks: List<Float> = defaultWaveformPeaks(),
     val beatMarkersMs: List<Long> = defaultBeatMarkers(),
 )
@@ -419,28 +422,42 @@ fun defaultModulations(): List<ModulationBinding> = listOf(
 )
 
 fun defaultDemoLyrics(): List<LyricLine> = listOf(
-    LyricLine(timestampMs = 0L, text = "Static hums behind the window glass"),
-    LyricLine(timestampMs = 4500L, text = "Violet light reflects the midnight rain"),
-    LyricLine(timestampMs = 9000L, text = "Hold the rhythm while the shadows pass"),
-    LyricLine(timestampMs = 14000L, text = "Every heartbeat turns to glowing grain"),
-    LyricLine(timestampMs = 19500L, text = "Dial it down to silence and the bass"),
-    LyricLine(timestampMs = 25000L, text = "No cloud above, just echoes in this space"),
-    LyricLine(timestampMs = 31000L, text = "Spin the record slowly through the night"),
-    LyricLine(timestampMs = 37000L, text = "Frequencies dissolving into light"),
-    LyricLine(timestampMs = 43500L, text = "Capture every pulse before it fades"),
-    LyricLine(timestampMs = 50000L, text = "Drifting through the analog cascades"),
-    LyricLine(timestampMs = 56500L, text = "Midnight signal fading to dawn"),
+    LyricLine(timestampMs = 8_500L, text = "Eyes up, been up, I got nowhere to go"),
+    LyricLine(timestampMs = 12_800L, text = "Bouncing off the walls, I couldn't sleep it off"),
+    LyricLine(timestampMs = 17_200L, text = "Moving at a pace that's kinda like I'm moving slow"),
+    LyricLine(timestampMs = 21_500L, text = "Nothing on my mind, just what's on the radio"),
+    LyricLine(timestampMs = 25_800L, text = "Drifting through the lights and out of conscious thoughts"),
+    LyricLine(timestampMs = 30_200L, text = "Buildings in the night that form a city block"),
+    LyricLine(timestampMs = 34_500L, text = "People everywhere that look like nobody you know"),
+    LyricLine(timestampMs = 38_500L, text = "Nothing on my mind, just what's on the radio"),
+    LyricLine(timestampMs = 42_500L, text = "Radio, radio, radio..."),
+    LyricLine(timestampMs = 55_500L, text = "Nothing on my mind, just what's on the radio"),
+    LyricLine(timestampMs = 76_000L, text = "I thought I felt somebody there watching over"),
+    LyricLine(timestampMs = 80_000L, text = "I looked over my shoulder, that's when I noticed"),
+    LyricLine(timestampMs = 84_200L, text = "That the thoughts were gone, but no, they only got displaced"),
+    LyricLine(timestampMs = 88_800L, text = "Faded into a memory, it was only a moment"),
+    LyricLine(timestampMs = 93_000L, text = "I came back to it, I couldn't hold it"),
+    LyricLine(timestampMs = 97_200L, text = "In this state it's more like everything was open"),
+    LyricLine(timestampMs = 101_500L, text = "Not knowing, not asking, it only happened once"),
+    LyricLine(timestampMs = 106_000L, text = "Like it was meant to happen"),
+    LyricLine(timestampMs = 109_500L, text = "Radio, radio, radio..."),
+    LyricLine(timestampMs = 122_500L, text = "Nothing on my mind, just what's on the radio"),
+    LyricLine(timestampMs = 127_000L, text = "Radio, radio, radio..."),
+    LyricLine(timestampMs = 139_500L, text = "Nothing on my mind, just what's on the radio"),
 )
 
-fun defaultWaveformPeaks(count: Int = 96): List<Float> = List(count) { i ->
-    val t = i / count.toFloat()
-    val env = kotlin.math.sin(t * kotlin.math.PI).toFloat().coerceAtLeast(0.18f)
-    val pulse = kotlin.math.abs(kotlin.math.sin(i * 0.42f)) * 0.45f +
-        kotlin.math.abs(kotlin.math.cos(i * 1.13f)) * 0.35f + 0.2f
-    (env * pulse).coerceIn(0.08f, 1.0f)
-}
+fun defaultWaveformPeaks(count: Int = 96): List<Float> = listOf(
+    0.16f, 0.21f, 0.21f, 0.15f, 0.53f, 0.85f, 0.96f, 0.97f, 0.8f, 0.96f, 0.87f, 1.0f,
+    0.92f, 0.84f, 0.97f, 0.88f, 0.96f, 0.9f, 0.89f, 0.97f, 0.86f, 0.97f, 0.89f, 0.91f,
+    0.74f, 0.88f, 0.89f, 0.92f, 0.89f, 0.88f, 0.89f, 0.94f, 0.86f, 0.89f, 0.89f, 0.93f,
+    0.85f, 0.84f, 0.86f, 0.93f, 0.86f, 0.86f, 0.84f, 0.92f, 0.55f, 0.65f, 0.8f, 0.87f,
+    0.94f, 0.92f, 0.89f, 1.0f, 0.81f, 0.95f, 0.88f, 0.95f, 0.93f, 0.81f, 0.94f, 0.94f,
+    0.88f, 0.95f, 0.63f, 0.52f, 0.86f, 0.87f, 0.88f, 0.95f, 0.91f, 0.87f, 0.86f, 0.94f,
+    0.88f, 0.89f, 0.89f, 0.91f, 0.9f, 0.89f, 0.89f, 0.94f, 0.87f, 0.87f, 0.88f, 0.84f,
+    0.55f, 0.57f, 0.53f, 0.54f, 0.59f, 0.59f, 0.59f, 0.58f, 0.59f, 0.44f, 0.08f, 0.08f,
+)
 
-fun defaultBeatMarkers(durationMs: Long = 64_000L, bpm: Int = 92): List<Long> {
+fun defaultBeatMarkers(durationMs: Long = DEFAULT_NIGHT_RADIO_DURATION_MS, bpm: Int = 108): List<Long> {
     val interval = (60_000f / bpm).toLong().coerceAtLeast(350L)
     val markers = mutableListOf<Long>()
     var t = 0L

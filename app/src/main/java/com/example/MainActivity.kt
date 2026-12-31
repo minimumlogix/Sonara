@@ -207,6 +207,8 @@ fun SonoraApp(vm: SonoraViewModel = viewModel()) {
                         onTogglePlay = vm::togglePlay,
                         onToggleLoop = vm::toggleLoop,
                         onSeek = vm::seekTo,
+                        onScrubStateChange = vm::setScrubbing,
+                        onScrubPreview = vm::previewScrubFft,
                         onOpenExport = { showExportModal = true },
                         onPickBackgroundPhoto = {
                             bgPhotoPicker.launch(
@@ -243,7 +245,7 @@ fun SonoraApp(vm: SonoraViewModel = viewModel()) {
     if (showExportModal) {
         ExportModalSheet(
             config = exportConfig,
-            durationSec = ((activeProject?.audio?.durationMs ?: 64_000L) / 1000L).toInt(),
+            durationSec = ((activeProject?.audio?.durationMs ?: com.example.model.DEFAULT_NIGHT_RADIO_DURATION_MS) / 1000L).toInt(),
             onConfigChange = vm::updateExportConfig,
             onStartExport = {
                 val isVideoBg = exportConfig.format == com.example.model.ExportFormat.VIDEO_MP4 && exportConfig.runInBackground

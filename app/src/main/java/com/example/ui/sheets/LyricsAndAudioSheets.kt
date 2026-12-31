@@ -16,33 +16,48 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,6 +66,7 @@ import com.example.model.FadeCurve
 import com.example.model.LrcSrtParser
 import com.example.model.LyricAnimationStyle
 import com.example.model.LyricFontChoice
+import com.example.model.LyricLine
 import com.example.model.NoiseType
 import com.example.model.SonoraProject
 import com.example.model.formatTimecode
@@ -109,10 +125,13 @@ fun LyricsToolSheet(
 
         when (mode) {
             0 -> {
-                var rawText by remember(project.id) { mutableStateOf(LrcSrtParser.toLrc(lrc.lines)) }
+                var editingTimestampLine by remember { mutableStateOf<LyricLine?>(null) }
+                var showPasteDialog by remember { mutableStateOf(false) }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Button(
                         onClick = onImportLrcFile,
@@ -120,9 +139,21 @@ fun LyricsToolSheet(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Outlined.Subtitles, null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Import .LRC/.SRT", fontSize = 12.sp)
+                        Icon(Icons.Outlined.Subtitles, null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Import", fontSize = 11.sp, maxLines = 1)
+                    }
+                    Button(
+                        onClick = { showPasteDialog = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = SonoraColors.AccentPrimarySoft),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("lyrics_paste_button"),
+                    ) {
+                        Icon(Icons.Outlined.ContentPaste, null, tint = SonoraColors.AccentPrimary, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Paste", fontSize = 11.sp, color = SonoraColors.TextPrimary, maxLines = 1)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (lrc.enabled) "On" else "Off", fontSize = 11.sp, color = SonoraColors.TextSecondary)
@@ -134,45 +165,141 @@ fun LyricsToolSheet(
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = rawText,
-                    onValueChange = { updatedText ->
-                        rawText = updatedText
-                        val parsed = LrcSrtParser.parse(updatedText)
-                        onUpdate(
-                            project.copy(
-                                lyrics = lrc.copy(
-                                    lines = parsed,
-                                    enabled = parsed.isNotEmpty(),
-                                ),
-                            ),
+
+                // Structured Per-Line Lyric Rows (timestamp is an interactive UI pill, NOT literal text!)
+                if (lrc.lines.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SonoraColors.BgCanvas)
+                            .border(1.dp, SonoraColors.BorderHairline, RoundedCornerShape(12.dp))
+                            .padding(vertical = 20.dp, horizontal = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "No lyric lines yet",
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp,
+                            color = SonoraColors.TextPrimary,
                         )
-                    },
-                    label = { Text("Lyrics (.lrc, .srt, or plain lines — updates live)") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(148.dp)
-                        .testTag("lyrics_live_editor"),
-                )
+                        Text(
+                            text = "Paste plain lyrics or import .LRC/.SRT. Timestamps stay separate as clickable chips.",
+                            fontSize = 11.sp,
+                            color = SonoraColors.TextMuted,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("lyrics_structured_list"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        lrc.lines.forEach { line ->
+                            key(line.id) {
+                                LyricLineEditorRow(
+                                    line = line,
+                                    isActive = (lrc.lines.lastOrNull { it.timestampMs <= positionMs }?.id == line.id),
+                                    onTapTimestamp = {
+                                        if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        editingTimestampLine = line
+                                    },
+                                    onTextChange = { newText ->
+                                        val nextLines = lrc.lines.map {
+                                            if (it.id == line.id) it.copy(text = newText) else it
+                                        }
+                                        onUpdate(project.copy(lyrics = lrc.copy(lines = nextLines, enabled = true)))
+                                    },
+                                    onDelete = {
+                                        val nextLines = lrc.lines.filterNot { it.id == line.id }
+                                        onUpdate(project.copy(lyrics = lrc.copy(lines = nextLines, enabled = nextLines.isNotEmpty() && lrc.enabled)))
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${lrc.lines.size} synced line${if (lrc.lines.size == 1) "" else "s"} • live preview",
+                        text = "${lrc.lines.size} line${if (lrc.lines.size == 1) "" else "s"} • tap time to adjust",
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.sp,
                         color = SonoraColors.AccentReactive,
                     )
                     OutlinedButton(
                         onClick = {
-                            rawText = LrcSrtParser.toLrc(lrc.lines)
+                            val nextTime = if (positionMs > (lrc.lines.lastOrNull()?.timestampMs ?: -1L)) {
+                                positionMs
+                            } else {
+                                ((lrc.lines.lastOrNull()?.timestampMs ?: 0L) + 4000L)
+                                    .coerceAtMost(project.audio.durationMs.coerceAtLeast(1000L))
+                            }
+                            val newLine = LyricLine(timestampMs = nextTime, text = "")
+                            val sorted = (lrc.lines + newLine).sortedBy { it.timestampMs }
+                            onUpdate(project.copy(lyrics = lrc.copy(lines = sorted, enabled = true)))
                         },
                         shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.testTag("lyrics_add_line_button"),
                     ) {
-                        Text("Format LRC", fontSize = 11.sp, color = SonoraColors.TextPrimary)
+                        Icon(Icons.Rounded.Add, null, tint = SonoraColors.AccentReactive, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add Line", fontSize = 11.sp, color = SonoraColors.TextPrimary)
                     }
+                }
+
+                editingTimestampLine?.let { target ->
+                    LyricTimestampDialog(
+                        lineText = target.text.ifBlank { "(Empty lyric line)" },
+                        initialMs = target.timestampMs,
+                        currentPlaybackMs = positionMs,
+                        durationMs = project.audio.durationMs.coerceAtLeast(1000L),
+                        hapticsEnabled = hapticsEnabled,
+                        onSave = { updatedMs ->
+                            val updated = lrc.lines
+                                .map { if (it.id == target.id) it.copy(timestampMs = updatedMs) else it }
+                                .sortedBy { it.timestampMs }
+                            onUpdate(project.copy(lyrics = lrc.copy(lines = updated)))
+                            editingTimestampLine = null
+                        },
+                        onDismiss = { editingTimestampLine = null },
+                    )
+                }
+
+                if (showPasteDialog) {
+                    PasteLyricsDialog(
+                        durationMs = project.audio.durationMs.coerceAtLeast(1000L),
+                        existingCount = lrc.lines.size,
+                        onApply = { raw, replaceAll ->
+                            val parsed = LrcSrtParser.parse(raw)
+                            if (parsed.isNotEmpty()) {
+                                val nextLines = if (replaceAll) {
+                                    parsed
+                                } else {
+                                    val baseMs = (lrc.lines.maxOfOrNull { it.timestampMs } ?: 0L) + 4000L
+                                    val shifted = if (raw.contains("[") || raw.contains("-->")) {
+                                        parsed
+                                    } else {
+                                        parsed.mapIndexed { idx, line ->
+                                            line.copy(timestampMs = (baseMs + idx * 4000L).coerceAtMost(project.audio.durationMs))
+                                        }
+                                    }
+                                    (lrc.lines + shifted).sortedBy { it.timestampMs }
+                                }
+                                onUpdate(project.copy(lyrics = lrc.copy(lines = nextLines, enabled = true)))
+                            }
+                            showPasteDialog = false
+                        },
+                        onDismiss = { showPasteDialog = false },
+                    )
                 }
             }
 
@@ -552,3 +679,349 @@ fun AudioToolSheet(
         }
     }
 }
+
+@Composable
+private fun LyricLineEditorRow(
+    line: LyricLine,
+    isActive: Boolean,
+    onTapTimestamp: () -> Unit,
+    onTextChange: (String) -> Unit,
+    onDelete: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isActive) SonoraColors.AccentPrimarySoft.copy(alpha = 0.45f) else SonoraColors.BgCanvas)
+            .border(
+                width = 1.dp,
+                color = if (isActive) SonoraColors.AccentReactive.copy(alpha = 0.55f) else SonoraColors.BorderHairline,
+                shape = RoundedCornerShape(10.dp),
+            )
+            .padding(start = 6.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Dedicated clickable Timestamp Pill (NOT part of literal editable text!)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (isActive) SonoraColors.AccentReactive.copy(alpha = 0.16f) else SonoraColors.BgElevated)
+                .border(
+                    width = 1.dp,
+                    color = if (isActive) SonoraColors.AccentReactive.copy(alpha = 0.7f) else SonoraColors.BorderHairline,
+                    shape = RoundedCornerShape(8.dp),
+                )
+                .clickable(onClick = onTapTimestamp)
+                .padding(horizontal = 8.dp, vertical = 7.dp)
+                .testTag("lyric_timestamp_chip"),
+        ) {
+            Text(
+                text = formatTimecode(line.timestampMs, showMillis = true),
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 10.sp,
+                color = if (isActive) SonoraColors.AccentReactive else SonoraColors.TextSecondary,
+                maxLines = 1,
+            )
+        }
+
+        // Plain lyric text input — zero literal [mm:ss] brackets
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 6.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (line.text.isEmpty()) {
+                Text(
+                    text = "Type lyric line…",
+                    fontFamily = InterFontFamily,
+                    fontSize = 12.sp,
+                    color = SonoraColors.TextMuted,
+                )
+            }
+            BasicTextField(
+                value = line.text,
+                onValueChange = { updated -> onTextChange(updated.replace('\n', ' ')) },
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontFamily = InterFontFamily,
+                    fontSize = 12.sp,
+                    color = SonoraColors.TextPrimary,
+                ),
+                cursorBrush = SolidColor(SonoraColors.AccentReactive),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        IconButton(onClick = onDelete) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Remove lyric line",
+                tint = SonoraColors.TextMuted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LyricTimestampDialog(
+    lineText: String,
+    initialMs: Long,
+    currentPlaybackMs: Long,
+    durationMs: Long,
+    hapticsEnabled: Boolean,
+    onSave: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var selectedMs by remember(initialMs) { mutableLongStateOf(initialMs.coerceIn(0L, durationMs)) }
+    val haptic = LocalHapticFeedback.current
+
+    fun adjustBy(deltaMs: Long) {
+        if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        selectedMs = (selectedMs + deltaMs).coerceIn(0L, durationMs)
+    }
+
+    val mins = (selectedMs / 60_000L).toInt()
+    val secs = ((selectedMs % 60_000L) / 1000L).toInt()
+    val tenths = ((selectedMs % 1000L) / 100L).toInt()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SonoraColors.BgElevated,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.Schedule, null, tint = SonoraColors.AccentReactive, modifier = Modifier.size(20.dp))
+                Text("Set Timestamp", color = SonoraColors.TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = lineText,
+                    fontFamily = InterFontFamily,
+                    fontSize = 12.sp,
+                    color = SonoraColors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+
+                // Large live timecode readout
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SonoraColors.BgCanvas)
+                        .border(1.dp, SonoraColors.AccentReactive.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                        .padding(vertical = 12.dp),
+                ) {
+                    Text(
+                        text = formatTimecode(selectedMs, showMillis = true),
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 26.sp,
+                        color = SonoraColors.AccentReactive,
+                    )
+                }
+
+                // Min / Sec / Tenths Steppers
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TimeStepperColumn(
+                        label = "MIN",
+                        value = "%02d".format(mins),
+                        onInc = { adjustBy(60_000L) },
+                        onDec = { adjustBy(-60_000L) },
+                    )
+                    Text(":", fontFamily = JetBrainsMonoFontFamily, fontSize = 22.sp, color = SonoraColors.TextMuted)
+                    TimeStepperColumn(
+                        label = "SEC",
+                        value = "%02d".format(secs),
+                        onInc = { adjustBy(1000L) },
+                        onDec = { adjustBy(-1000L) },
+                    )
+                    Text(".", fontFamily = JetBrainsMonoFontFamily, fontSize = 22.sp, color = SonoraColors.TextMuted)
+                    TimeStepperColumn(
+                        label = "10TH",
+                        value = "$tenths",
+                        onInc = { adjustBy(100L) },
+                        onDec = { adjustBy(-100L) },
+                    )
+                }
+
+                // Fine Nudge Chips
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("-1s" to -1000L, "-0.1s" to -100L, "+0.1s" to 100L, "+1s" to 1000L).forEach { (label, delta) ->
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SonoraColors.BgSurface)
+                                .border(1.dp, SonoraColors.BorderHairline, RoundedCornerShape(8.dp))
+                                .clickable { adjustBy(delta) }
+                                .padding(vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp,
+                                color = SonoraColors.TextPrimary,
+                            )
+                        }
+                    }
+                }
+
+                // Snap to Current Playback Time
+                OutlinedButton(
+                    onClick = {
+                        if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        selectedMs = currentPlaybackMs.coerceIn(0L, durationMs)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Use Current Time (${formatTimecode(currentPlaybackMs, showMillis = true)})",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp,
+                        color = SonoraColors.AccentReactive,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(selectedMs) },
+                colors = ButtonDefaults.buttonColors(containerColor = SonoraColors.AccentPrimary),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.testTag("lyric_timestamp_save_button"),
+            ) {
+                Text("Save", color = SonoraColors.TextPrimary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SonoraColors.TextSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun TimeStepperColumn(
+    label: String,
+    value: String,
+    onInc: () -> Unit,
+    onDec: () -> Unit,
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        IconButton(onClick = onInc) {
+            Icon(Icons.Rounded.Add, "Increase $label", tint = SonoraColors.TextPrimary, modifier = Modifier.size(18.dp))
+        }
+        Text(
+            text = value,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 18.sp,
+            color = SonoraColors.TextPrimary,
+        )
+        Text(
+            text = label,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 9.sp,
+            color = SonoraColors.TextMuted,
+        )
+        IconButton(onClick = onDec) {
+            Icon(Icons.Rounded.Remove, "Decrease $label", tint = SonoraColors.TextPrimary, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun PasteLyricsDialog(
+    durationMs: Long,
+    existingCount: Int,
+    onApply: (rawText: String, replaceAll: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var pasteText by remember { mutableStateOf("") }
+    var replaceAll by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SonoraColors.BgElevated,
+        title = {
+            Text("Paste Lyrics", color = SonoraColors.TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Paste plain lines (auto-spaced up to ${formatTimecode(durationMs)}) or .LRC/.SRT text. Timestamps become clickable pills automatically.",
+                    fontSize = 11.sp,
+                    color = SonoraColors.TextSecondary,
+                )
+                OutlinedTextField(
+                    value = pasteText,
+                    onValueChange = { pasteText = it },
+                    placeholder = { Text("Line 1\nLine 2\nLine 3…", fontSize = 12.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp)
+                        .testTag("lyrics_paste_textfield"),
+                )
+                if (existingCount > 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SelectablePill(
+                            label = "Replace All",
+                            selected = replaceAll,
+                            onClick = { replaceAll = true },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SelectablePill(
+                            label = "Append",
+                            selected = !replaceAll,
+                            onClick = { replaceAll = false },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onApply(pasteText, replaceAll) },
+                enabled = pasteText.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = SonoraColors.AccentPrimary),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text("Apply", color = SonoraColors.TextPrimary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SonoraColors.TextSecondary)
+            }
+        },
+    )
+}
+

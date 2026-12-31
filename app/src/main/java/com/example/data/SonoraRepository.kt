@@ -153,7 +153,7 @@ class SonoraRepository(
         val now = System.currentTimeMillis()
         val aurora = SonoraProject(
             id = "seed-aurora-16x9",
-            name = "Midnight Signal",
+            name = "Night Radio",
             createdAt = now - 3600_000L * 4,
             updatedAt = now - 1800_000L,
             aspectRatio = AspectRatioPreset.RATIO_16_9,
@@ -199,15 +199,15 @@ class SonoraRepository(
             ),
             widgets = WidgetSettings(
                 showTrackCard = true,
-                trackTitle = "Midnight Signal",
-                artistName = "Sonora Collective",
+                trackTitle = "Night Radio",
+                artistName = "Sonora Studio",
                 progressBarStyle = ProgressBarStyle.PILL,
             ),
         )
 
         val reels = SonoraProject(
             id = "seed-rain-9x16",
-            name = "Rain on Glass",
+            name = "Night Radio · Reels",
             createdAt = now - 3600_000L * 18,
             updatedAt = now - 3600_000L * 6,
             aspectRatio = AspectRatioPreset.RATIO_9_16,
@@ -249,8 +249,8 @@ class SonoraRepository(
             ),
             widgets = WidgetSettings(
                 showTrackCard = true,
-                trackTitle = "Rain on Glass",
-                artistName = "Kuro Beats",
+                trackTitle = "Night Radio",
+                artistName = "Sonora Studio",
                 trackCardOffsetY = -0.34f,
                 progressBarStyle = ProgressBarStyle.THIN_LINE,
             ),
@@ -258,7 +258,7 @@ class SonoraRepository(
 
         val vinyl = SonoraProject(
             id = "seed-vinyl-1x1",
-            name = "Warm Analog Loop",
+            name = "Night Radio · Vinyl",
             createdAt = now - 3600_000L * 36,
             updatedAt = now - 3600_000L * 14,
             aspectRatio = AspectRatioPreset.RATIO_1_1,
@@ -290,8 +290,8 @@ class SonoraRepository(
             ),
             widgets = WidgetSettings(
                 showTrackCard = true,
-                trackTitle = "Warm Analog Loop",
-                artistName = "Tape Room",
+                trackTitle = "Night Radio",
+                artistName = "Sonora Studio",
                 trackCardOffsetY = -0.36f,
                 turntableStyle = TurntableStyle.VINYL,
                 progressBarStyle = ProgressBarStyle.CIRCULAR_ARC,
