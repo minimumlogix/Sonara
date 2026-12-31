@@ -229,6 +229,11 @@ fun SonoraApp(vm: SonoraViewModel = viewModel()) {
                         onSaveTemplate = vm::saveCurrentAsTemplate,
                         onSaveModulation = vm::saveModulation,
                         onRemoveModulation = vm::removeModulation,
+                        onAutoExtractPalette = vm::autoExtractPaletteForLayer,
+                        onAutoSyncLyrics = vm::autoSyncLyrics,
+                        onGenerateSectionLyrics = vm::generateSectionLyrics,
+                        onSpreadLyricsEvenly = vm::spreadLyricsEvenly,
+                        onShiftAllLyrics = vm::shiftAllLyrics,
                     )
                 }
             }

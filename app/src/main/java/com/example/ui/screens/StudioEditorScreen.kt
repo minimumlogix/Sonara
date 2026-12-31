@@ -145,6 +145,11 @@ fun StudioEditorScreen(
     onSaveTemplate: () -> Unit,
     onSaveModulation: (ModulationBinding) -> Unit,
     onRemoveModulation: (ModTarget) -> Unit,
+    onAutoExtractPalette: (Int) -> Unit = {},
+    onAutoSyncLyrics: () -> Unit = {},
+    onGenerateSectionLyrics: () -> Unit = {},
+    onSpreadLyricsEvenly: () -> Unit = {},
+    onShiftAllLyrics: (Long) -> Unit = {},
 ) {
     var activeTool by remember { mutableStateOf<StudioTool?>(null) }
     var activeLayerIndex by remember { mutableIntStateOf(0) }
@@ -569,6 +574,7 @@ fun StudioEditorScreen(
                                 onSelectLayerIndex = { activeLayerIndex = it },
                                 onUpdate = onUpdateProject,
                                 onOpenModulation = { modDialogTarget = it },
+                                onAutoExtractPalette = onAutoExtractPalette,
                             )
                             StudioTool.FX -> FxToolSheet(
                                 project = project,
@@ -583,6 +589,10 @@ fun StudioEditorScreen(
                                 onTogglePlay = onTogglePlay,
                                 onImportLrcFile = onImportLrcFile,
                                 onUpdate = onUpdateProject,
+                                onAutoSyncLyrics = onAutoSyncLyrics,
+                                onGenerateSectionLyrics = onGenerateSectionLyrics,
+                                onSpreadLyricsEvenly = onSpreadLyricsEvenly,
+                                onShiftAllLyrics = onShiftAllLyrics,
                             )
                             StudioTool.WIDGETS -> WidgetsToolSheet(
                                 project = project,

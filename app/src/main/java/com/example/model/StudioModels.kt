@@ -343,7 +343,7 @@ data class ExportConfig(
     val audioBitrateKbps: Int = 192,
     val audioSampleRateHz: Int = 44100,
     val runInBackground: Boolean = true,
-    val previewDurationSec: Int = 12, // Quick demo render cap option or full duration
+    val previewDurationSec: Int = (DEFAULT_NIGHT_RADIO_DURATION_MS / 1000L).toInt(),
 )
 
 data class ExportProgressState(

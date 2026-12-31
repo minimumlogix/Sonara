@@ -20,9 +20,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Remove
@@ -86,6 +88,10 @@ fun LyricsToolSheet(
     onTogglePlay: () -> Unit,
     onImportLrcFile: () -> Unit,
     onUpdate: (SonoraProject) -> Unit,
+    onAutoSyncLyrics: () -> Unit = {},
+    onGenerateSectionLyrics: () -> Unit = {},
+    onSpreadLyricsEvenly: () -> Unit = {},
+    onShiftAllLyrics: (Long) -> Unit = {},
 ) {
     var mode by remember { mutableIntStateOf(0) } // 0=Edit, 1=Sync, 2=Style
     var syncCursor by remember { mutableIntStateOf(0) }
@@ -162,6 +168,51 @@ fun LyricsToolSheet(
                             checked = lrc.enabled,
                             onCheckedChange = { onUpdate(project.copy(lyrics = lrc.copy(enabled = it))) },
                             colors = SwitchDefaults.colors(checkedTrackColor = SonoraColors.AccentPrimary),
+                        )
+                    }
+                }
+
+                // Offline Auto Lyrics & Sync Quick Strip
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item(key = "auto_sync_vocal") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SonoraColors.AccentReactiveSoft)
+                                .border(1.dp, SonoraColors.AccentReactive.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                .clickable(onClick = onAutoSyncLyrics)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("lyrics_auto_sync_button"),
+                        ) {
+                            Icon(Icons.Outlined.Sync, null, tint = SonoraColors.AccentReactive, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Auto-Sync", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = SonoraColors.AccentReactive)
+                        }
+                    }
+                    item(key = "gen_sections") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SonoraColors.BgSurface)
+                                .border(1.dp, SonoraColors.BorderHairline, RoundedCornerShape(8.dp))
+                                .clickable(onClick = onGenerateSectionLyrics)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("lyrics_gen_sections_button"),
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, null, tint = SonoraColors.AccentPrimary, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Auto Generate", fontSize = 11.sp, color = SonoraColors.TextPrimary)
+                        }
+                    }
+                    item(key = "spread_even") {
+                        SelectablePill(
+                            label = "Spread Evenly",
+                            selected = false,
+                            onClick = onSpreadLyricsEvenly,
                         )
                     }
                 }
@@ -416,6 +467,53 @@ fun LyricsToolSheet(
                         },
                         modifier = Modifier.weight(1f),
                     ) { Text("+0.1s", fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp, color = SonoraColors.TextPrimary) }
+                }
+
+                SectionHeader(title = "Auto Sync & Global Shift")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onAutoSyncLyrics,
+                        colors = ButtonDefaults.buttonColors(containerColor = SonoraColors.AccentPrimarySoft),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Outlined.Sync, null, tint = SonoraColors.AccentReactive, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Auto-Sync", fontSize = 11.sp, color = SonoraColors.TextPrimary)
+                    }
+                    Button(
+                        onClick = onGenerateSectionLyrics,
+                        colors = ButtonDefaults.buttonColors(containerColor = SonoraColors.BgElevatedHigh),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, null, tint = SonoraColors.AccentPrimary, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Generate Cues", fontSize = 11.sp, color = SonoraColors.TextPrimary)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("All -0.5s" to -500L, "All -0.1s" to -100L, "All +0.1s" to 100L, "All +0.5s" to 500L).forEach { (lbl, delta) ->
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SonoraColors.BgSurface)
+                                .border(1.dp, SonoraColors.BorderHairline, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onShiftAllLyrics(delta)
+                                }
+                                .padding(vertical = 8.dp),
+                        ) {
+                            Text(lbl, fontFamily = JetBrainsMonoFontFamily, fontSize = 10.sp, color = SonoraColors.TextPrimary)
+                        }
+                    }
                 }
             }
 

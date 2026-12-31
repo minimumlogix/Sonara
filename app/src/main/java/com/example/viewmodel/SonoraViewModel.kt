@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioEngine
+import com.example.audio.ColorExtractor
 import com.example.audio.FftSnapshot
 import com.example.data.ProjectCodec
 import com.example.data.SonoraDatabase
@@ -22,6 +23,7 @@ import com.example.model.LrcSrtParser
 import com.example.model.LutPreset
 import com.example.model.LyricAnimationStyle
 import com.example.model.LyricFontChoice
+import com.example.model.LyricLine
 import com.example.model.LyricSettings
 import com.example.model.MediaSettings
 import com.example.model.ModTarget
@@ -102,6 +104,19 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.ensureSeeded()
         }
+        viewModelScope.launch {
+            audioEngine.spectrumTimeline.collect { timeline ->
+                val cur = _activeProject.value
+                if (timeline != null && cur != null && timeline.waveformPeaks.isNotEmpty()) {
+                    _activeProject.value = cur.copy(
+                        audio = cur.audio.copy(
+                            waveformPeaks = timeline.waveformPeaks,
+                            beatMarkersMs = timeline.beatMarkersMs.take(160),
+                        ),
+                    )
+                }
+            }
+        }
         startStudioClock()
     }
 
@@ -133,7 +148,11 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         redoStack.clear()
         updateUndoRedoFlags()
         _activeProject.value = project
-        _exportConfig.value = _exportConfig.value.copy(ratios = setOf(project.aspectRatio))
+        val fullSec = (project.audio.durationMs / 1000L).toInt().coerceAtLeast(5)
+        _exportConfig.value = _exportConfig.value.copy(
+            ratios = setOf(project.aspectRatio),
+            previewDurationSec = fullSec,
+        )
         audioEngine.loadAudioUri(project.audio.audioUri, project.audio.durationMs)
     }
 
@@ -389,9 +408,103 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
                 } else proj.media,
             )
             updateActiveProject(updated)
+            _exportConfig.value = _exportConfig.value.copy(
+                previewDurationSec = (meta.durationMs / 1000L).toInt().coerceAtLeast(5),
+            )
             audioEngine.loadAudioUri(uri.toString(), meta.durationMs)
             showToast("Loaded audio & ID3 metadata offline")
         }
+    }
+
+    fun autoExtractPaletteForLayer(layerIndex: Int) {
+        val proj = _activeProject.value ?: return
+        val safeIdx = layerIndex.coerceIn(0, (proj.spectrumLayers.size - 1).coerceAtLeast(0))
+        if (proj.spectrumLayers.isEmpty()) return
+        viewModelScope.launch {
+            val (c1, c2) = ColorExtractor.extractGradientColors(
+                context = getApplication(),
+                customBgUri = proj.media.customBackgroundUri,
+                bgAssetId = proj.media.backgroundAssetId,
+                customCoverUri = proj.media.customCoverUri,
+                coverAssetId = proj.media.coverAssetId,
+                preferCover = proj.media.backgroundHidden,
+            )
+            val latest = _activeProject.value ?: return@launch
+            val updatedLayers = latest.spectrumLayers.mapIndexed { i, layer ->
+                if (i == safeIdx) layer.copy(startColorHex = c1, endColorHex = c2) else layer
+            }
+            updateActiveProject(latest.copy(spectrumLayers = updatedLayers))
+            showToast("Matched gradient to artwork")
+        }
+    }
+
+    fun autoSyncLyrics() {
+        val proj = _activeProject.value ?: return
+        val lines = proj.lyrics.lines
+        if (lines.isEmpty()) {
+            generateSectionLyrics()
+            return
+        }
+        val timeline = audioEngine.spectrumTimeline.value
+        val dur = proj.audio.durationMs.coerceAtLeast(6_000L)
+        val timestamps = timeline?.detectPhraseOnsets(lines.size)
+            ?.takeIf { it.size == lines.size }
+            ?: run {
+                val startMs = (dur * 0.04f).toLong()
+                val endMs = (dur * 0.92f).toLong().coerceAtLeast(startMs + 1000L)
+                val step = (endMs - startMs) / lines.size.coerceAtLeast(1)
+                List(lines.size) { i -> startMs + i * step }
+            }
+        val synced = lines.mapIndexed { i, line ->
+            line.copy(timestampMs = timestamps[i].coerceIn(0L, dur))
+        }
+        updateActiveProject(proj.copy(lyrics = proj.lyrics.copy(lines = synced, enabled = true)))
+        showToast("Auto-synced ${synced.size} lyric lines to audio onsets")
+    }
+
+    fun generateSectionLyrics() {
+        val proj = _activeProject.value ?: return
+        val dur = proj.audio.durationMs.coerceAtLeast(12_000L)
+        val timeline = audioEngine.spectrumTimeline.value
+        val sections = timeline?.detectTrackSections()?.takeIf { it.isNotEmpty() } ?: listOf(
+            0L to "Intro — instrumental rise",
+            (dur * 0.14f).toLong() to "Verse I — opening groove",
+            (dur * 0.30f).toLong() to "Pre-Chorus — building energy",
+            (dur * 0.44f).toLong() to "Chorus — main drop",
+            (dur * 0.62f).toLong() to "Verse II — deep atmosphere",
+            (dur * 0.78f).toLong() to "Final Chorus — full spectrum",
+            (dur * 0.90f).toLong() to "Outro — fading out",
+        )
+        val generated = sections.map { (ts, text) -> LyricLine(timestampMs = ts, text = text) }
+        updateActiveProject(proj.copy(lyrics = proj.lyrics.copy(lines = generated, enabled = true)))
+        showToast("Generated ${generated.size} timed song sections offline")
+    }
+
+    fun spreadLyricsEvenly() {
+        val proj = _activeProject.value ?: return
+        val lines = proj.lyrics.lines
+        if (lines.isEmpty()) return
+        val dur = proj.audio.durationMs.coerceAtLeast(4_000L)
+        val startMs = minOf(4_000L, (dur * 0.05f).toLong())
+        val endMs = (dur - minOf(6_000L, (dur * 0.08f).toLong())).coerceAtLeast(startMs + 1000L)
+        val step = if (lines.size > 1) (endMs - startMs) / (lines.size - 1) else 0L
+        val spread = lines.mapIndexed { i, line ->
+            line.copy(timestampMs = (startMs + i * step).coerceIn(0L, dur))
+        }
+        updateActiveProject(proj.copy(lyrics = proj.lyrics.copy(lines = spread, enabled = true)))
+        showToast("Spread ${spread.size} lines evenly across track")
+    }
+
+    fun shiftAllLyrics(deltaMs: Long) {
+        val proj = _activeProject.value ?: return
+        if (proj.lyrics.lines.isEmpty()) return
+        val dur = proj.audio.durationMs.coerceAtLeast(1_000L)
+        val shifted = proj.lyrics.lines.map { line ->
+            line.copy(timestampMs = (line.timestampMs + deltaMs).coerceIn(0L, dur))
+        }
+        updateActiveProject(proj.copy(lyrics = proj.lyrics.copy(lines = shifted)))
+        val sign = if (deltaMs >= 0) "+" else ""
+        showToast("Shifted all lyrics by $sign${deltaMs}ms")
     }
 
     fun importLyricsUri(uri: Uri) {

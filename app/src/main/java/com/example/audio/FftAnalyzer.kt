@@ -36,7 +36,7 @@ data class FftSnapshot(
  */
 class FftAnalyzer(
     private val fftSize: Int = 512,
-    private val sampleRateHz: Int = 44100,
+    private val sampleRateHz: Int = 22050,
     private val binCount: Int = 64,
 ) {
     private val real = FloatArray(fftSize)
@@ -54,7 +54,7 @@ class FftAnalyzer(
     private var prevEnergy = 0f
     private var beatEnvelope = 0f
 
-    fun processSamples(pcmSamples: FloatArray, attack: Float = 0.45f, release: Float = 0.22f): FftSnapshot {
+    fun processSamples(pcmSamples: FloatArray, attack: Float = 0.55f, release: Float = 0.24f): FftSnapshot {
         val len = minOf(pcmSamples.size, fftSize)
         var maxAmp = 0f
         for (i in 0 until fftSize) {
@@ -70,7 +70,7 @@ class FftAnalyzer(
         for (i in 0 until binCount) {
             val idx = minOf(len - 1, i * waveStep).coerceAtLeast(0)
             val target = if (len > 0) pcmSamples[idx] else 0f
-            smoothWave[i] = smoothWave[i] * 0.45f + target * 0.55f
+            smoothWave[i] = smoothWave[i] * 0.40f + target * 0.60f
         }
 
         computeFft(real, imag)
@@ -84,21 +84,21 @@ class FftAnalyzer(
 
         val mags = FloatArray(half)
         for (i in 1 until half) {
-            val m = (hypot(real[i], imag[i]) / (fftSize / 4f)).coerceIn(0f, 1.5f)
+            val m = (hypot(real[i], imag[i]) / (fftSize / 4f)).coerceIn(0f, 1.8f)
             mags[i] = m
             val hz = i * freqPerBin
             when {
-                hz < 65f -> { subSum += m; subN++ }
-                hz < 260f -> { bassSum += m; bassN++ }
-                hz < 4000f -> { midSum += m; midN++ }
-                hz <= 20000f -> { highSum += m; highN++ }
+                hz < 70f -> { subSum += m; subN++ }
+                hz < 280f -> { bassSum += m; bassN++ }
+                hz < 3800f -> { midSum += m; midN++ }
+                hz <= 18000f -> { highSum += m; highN++ }
             }
         }
 
-        val rawSub = if (subN > 0) (subSum / subN * 1.15f).coerceIn(0f, 1f) else 0f
-        val rawBass = if (bassN > 0) (bassSum / bassN * 1.35f).coerceIn(0f, 1f) else 0f
-        val rawMid = if (midN > 0) (midSum / midN * 2.2f).coerceIn(0f, 1f) else 0f
-        val rawHigh = if (highN > 0) (highSum / highN * 3.8f).coerceIn(0f, 1f) else 0f
+        val rawSub = if (subN > 0) (subSum / subN * 1.25f).coerceIn(0f, 1f) else 0f
+        val rawBass = if (bassN > 0) (bassSum / bassN * 1.55f).coerceIn(0f, 1f) else 0f
+        val rawMid = if (midN > 0) (midSum / midN * 3.1f).coerceIn(0f, 1f) else 0f
+        val rawHigh = if (highN > 0) (highSum / highN * 5.2f).coerceIn(0f, 1f) else 0f
 
         smoothSub = smoothEnv(smoothSub, rawSub, attack, release)
         smoothBass = smoothEnv(smoothBass, rawBass, attack, release)
@@ -106,14 +106,14 @@ class FftAnalyzer(
         smoothHigh = smoothEnv(smoothHigh, rawHigh, attack, release)
 
         val energy = smoothSub * 0.45f + smoothBass * 0.45f + smoothMid * 0.10f
-        if (energy - prevEnergy > 0.12f && energy > 0.35f) {
+        if (energy - prevEnergy > 0.10f && energy > 0.28f) {
             beatEnvelope = 1f
         } else {
-            beatEnvelope = (beatEnvelope * 0.86f).coerceAtLeast(0f)
+            beatEnvelope = (beatEnvelope * 0.85f).coerceAtLeast(0f)
         }
         prevEnergy = energy
 
-        // Log-mapped frequency display bins for aesthetically balanced spectrum
+        // Log-mapped frequency display bins with perceptual tilt boost for lively Mid & High
         val minLog = ln(1f)
         val maxLog = ln(half.toFloat())
         for (i in 0 until binCount) {
@@ -125,7 +125,7 @@ class FftAnalyzer(
             for (k in startIdx..endIdx) {
                 if (mags[k] > peak) peak = mags[k]
             }
-            val perceptualBoost = 0.72f + t0 * 1.85f
+            val perceptualBoost = 0.8f + t0 * 3.4f
             val target = (peak * perceptualBoost).coerceIn(0f, 1f)
             smoothedBins[i] = smoothEnv(smoothedBins[i], target, attack, release)
         }

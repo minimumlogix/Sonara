@@ -52,6 +52,7 @@ class AudioEngine(private val context: Context) {
     private var mediaPlayer: MediaPlayer? = null
     private var synthTrack: AudioTrack? = null
     private var playbackJob: Job? = null
+    private var analyzeJob: Job? = null
     private var currentUriString: String? = null
     private var usingRealFile = false
 
@@ -66,6 +67,15 @@ class AudioEngine(private val context: Context) {
 
     private val _fft = MutableStateFlow(FftSnapshot())
     val fft: StateFlow<FftSnapshot> = _fft.asStateFlow()
+
+    private val _spectrumTimeline = MutableStateFlow<SpectrumTimeline?>(null)
+    val spectrumTimeline: StateFlow<SpectrumTimeline?> = _spectrumTimeline.asStateFlow()
+
+    private val _isAnalyzing = MutableStateFlow(false)
+    val isAnalyzing: StateFlow<Boolean> = _isAnalyzing.asStateFlow()
+
+    private val liveBinsBuf = FloatArray(64)
+    private val liveWaveBuf = FloatArray(64)
 
     @Volatile
     private var isScrubbing = false
@@ -87,6 +97,8 @@ class AudioEngine(private val context: Context) {
         if (uriString == currentUriString && mediaPlayer != null) return
         stop()
         currentUriString = uriString
+        _spectrumTimeline.value = null
+        analyzeJob?.cancel()
         if (uriString.isNullOrBlank()) {
             usingRealFile = false
             _durationMs.value = durationFallbackMs
@@ -124,6 +136,20 @@ class AudioEngine(private val context: Context) {
             mediaPlayer = null
             usingRealFile = false
             _durationMs.value = durationFallbackMs
+        }
+
+        // Decode real PCM spectrogram offline for frame-accurate Sub/Bass/Mid/High reactivity!
+        analyzeJob = scope.launch {
+            _isAnalyzing.value = true
+            try {
+                val analyzed = AudioSpectrumCache.getOrAnalyze(context, uriString, _durationMs.value)
+                if (currentUriString == uriString && analyzed != null) {
+                    _spectrumTimeline.value = analyzed
+                    previewScrubFft(_positionMs.value)
+                }
+            } finally {
+                if (currentUriString == uriString) _isAnalyzing.value = false
+            }
         }
     }
 
@@ -177,10 +203,24 @@ class AudioEngine(private val context: Context) {
                     } else if (lastSeekTargetMs >= 0L) {
                         tMs = lastSeekTargetMs
                     }
-                    // Synthesize synced spectral envelope matching playback time for smooth visual reactivity
-                    // (avoiding privileged RECORD_AUDIO permission for system Visualizer API)
-                    fillMusicalPreviewPcm(pcmFrame, tMs / 1000.0, ambientNoiseMix)
-                    _fft.value = fftAnalyzer.processSamples(pcmFrame)
+                    val timeline = _spectrumTimeline.value
+                    if (timeline != null) {
+                        val snap = timeline.sampleAt(tMs, liveBinsBuf, liveWaveBuf)
+                        _fft.value = FftSnapshot(
+                            bins = snap.bins.copyOf(),
+                            waveform = snap.waveform.copyOf(),
+                            sub = snap.sub,
+                            bass = snap.bass,
+                            mid = snap.mid,
+                            high = snap.high,
+                            beatPulse = snap.beatPulse,
+                            peakDb = snap.peakDb,
+                            isClipping = snap.isClipping,
+                        )
+                    } else {
+                        fillMusicalPreviewPcm(pcmFrame, tMs / 1000.0, ambientNoiseMix)
+                        _fft.value = fftAnalyzer.processSamples(pcmFrame)
+                    }
                     delay(16L)
                 } else {
                     if (!isScrubbing) {
@@ -215,9 +255,25 @@ class AudioEngine(private val context: Context) {
 
     fun previewScrubFft(ms: Long) {
         val clamped = ms.coerceIn(0L, _durationMs.value.coerceAtLeast(1000L))
-        val pcm = FloatArray(512)
-        fillMusicalPreviewPcm(pcm, clamped / 1000.0, 0.04f)
-        _fft.value = fftAnalyzer.processSamples(pcm, attack = 0.65f, release = 0.35f)
+        val timeline = _spectrumTimeline.value
+        if (timeline != null) {
+            val snap = timeline.sampleAt(clamped, liveBinsBuf, liveWaveBuf)
+            _fft.value = FftSnapshot(
+                bins = snap.bins.copyOf(),
+                waveform = snap.waveform.copyOf(),
+                sub = snap.sub,
+                bass = snap.bass,
+                mid = snap.mid,
+                high = snap.high,
+                beatPulse = snap.beatPulse,
+                peakDb = snap.peakDb,
+                isClipping = snap.isClipping,
+            )
+        } else {
+            val pcm = FloatArray(512)
+            fillMusicalPreviewPcm(pcm, clamped / 1000.0, 0.04f)
+            _fft.value = fftAnalyzer.processSamples(pcm, attack = 0.65f, release = 0.35f)
+        }
     }
 
     fun seekTo(ms: Long) {
@@ -234,24 +290,42 @@ class AudioEngine(private val context: Context) {
                 }
             }
         }
-        // Update FFT frame immediately after seek commit
         previewScrubFft(clamped)
     }
 
     /** Computes an idle breathing FFT snapshot when paused so the canvas stays alive and tactile. */
     fun tickIdle(phaseSec: Double) {
-        if (_isPlaying.value) return
+        if (_isPlaying.value || isScrubbing) return
+        val timeline = _spectrumTimeline.value
+        if (timeline != null && _positionMs.value > 500L) {
+            // When paused mid-track, gently breathe around the exact real audio spectrum frame
+            val snap = timeline.sampleAt(_positionMs.value, liveBinsBuf, liveWaveBuf)
+            val breath = 0.90f + 0.10f * sin(phaseSec * 1.8).toFloat()
+            val b = FloatArray(snap.bins.size) { (snap.bins[it] * breath).coerceIn(0f, 1f) }
+            _fft.value = FftSnapshot(
+                bins = b,
+                waveform = snap.waveform.copyOf(),
+                sub = (snap.sub * breath).coerceIn(0f, 1f),
+                bass = (snap.bass * breath).coerceIn(0f, 1f),
+                mid = (snap.mid * breath).coerceIn(0f, 1f),
+                high = (snap.high * breath).coerceIn(0f, 1f),
+                beatPulse = snap.beatPulse * 0.45f,
+                peakDb = snap.peakDb,
+                isClipping = false,
+            )
+            return
+        }
         val pcm = FloatArray(512)
         for (i in pcm.indices) {
             val t = phaseSec + i.toDouble() / sampleRate
             pcm[i] = (
-                0.22 * sin(2.0 * PI * 55.0 * t) * (0.65 + 0.35 * sin(phaseSec * 1.4)) +
-                    0.15 * sin(2.0 * PI * 185.0 * t) * (0.6 + 0.4 * sin(phaseSec * 2.1 + 1.0)) +
-                    0.10 * sin(2.0 * PI * 880.0 * t) * (0.5 + 0.5 * sin(phaseSec * 3.1)) +
-                    0.06 * sin(2.0 * PI * 4200.0 * t)
+                0.24 * sin(2.0 * PI * 52.0 * t) * (0.65 + 0.35 * sin(phaseSec * 1.4)) +
+                    0.18 * sin(2.0 * PI * 185.0 * t) * (0.6 + 0.4 * sin(phaseSec * 2.1 + 1.0)) +
+                    0.15 * sin(2.0 * PI * 980.0 * t) * (0.5 + 0.5 * sin(phaseSec * 3.1 + 0.5)) +
+                    0.12 * sin(2.0 * PI * 5200.0 * t) * (0.45 + 0.55 * sin(phaseSec * 4.3))
                 ).toFloat()
         }
-        _fft.value = fftAnalyzer.processSamples(pcm, attack = 0.14f, release = 0.12f)
+        _fft.value = fftAnalyzer.processSamples(pcm, attack = 0.18f, release = 0.14f)
     }
 
     fun stop() {

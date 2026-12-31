@@ -18,8 +18,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -39,7 +42,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -242,6 +253,7 @@ fun SpectrumToolSheet(
     onSelectLayerIndex: (Int) -> Unit,
     onUpdate: (SonoraProject) -> Unit,
     onOpenModulation: (ModTarget) -> Unit,
+    onAutoExtractPalette: (Int) -> Unit = {},
 ) {
     val layers = project.spectrumLayers
     if (layers.isEmpty()) {
@@ -364,13 +376,58 @@ fun SpectrumToolSheet(
             }
         }
 
+        var showCustomPaletteDialog by remember { mutableStateOf(false) }
+
         SectionHeader(title = "Gradient Palette")
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "palette_auto") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SonoraColors.AccentReactiveSoft)
+                        .border(1.dp, SonoraColors.AccentReactive.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                        .clickable { onAutoExtractPalette(safeIdx) }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoFixHigh,
+                        contentDescription = "Auto-extract gradient from image",
+                        tint = SonoraColors.AccentReactive,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Auto", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = SonoraColors.AccentReactive)
+                }
+            }
+            item(key = "palette_custom") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SonoraColors.AccentPrimarySoft)
+                        .border(1.dp, SonoraColors.AccentPrimary.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
+                        .clickable { showCustomPaletteDialog = true }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Palette,
+                        contentDescription = "Custom gradient colors",
+                        tint = SonoraColors.TextPrimary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Custom", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = SonoraColors.TextPrimary)
+                }
+            }
             items(GradientPalettes.presets) { (name, pair) ->
                 val selected = layer.startColorHex == pair.first && layer.endColorHex == pair.second
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(8.dp))
                         .background(SonoraColors.BgSurface)
                         .border(
@@ -393,20 +450,37 @@ fun SpectrumToolSheet(
             }
         }
 
-        SectionHeader(title = "Reactive Band & Blend Mode")
+        if (showCustomPaletteDialog) {
+            CustomGradientDialog(
+                initialStartHex = layer.startColorHex,
+                initialEndHex = layer.endColorHex,
+                onApply = { startHex, endHex ->
+                    updateLayer { it.copy(startColorHex = startHex, endColorHex = endHex) }
+                    showCustomPaletteDialog = false
+                },
+                onDismiss = { showCustomPaletteDialog = false },
+            )
+        }
+
+        SectionHeader(title = "Reactive Frequency Band")
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(FrequencyBand.entries) { band ->
                 SelectablePill(
-                    label = band.label,
+                    label = "${band.label} (${band.hzRange.substringBefore(" ")})",
                     selected = layer.reactiveBand == band,
                     accent = SonoraColors.AccentReactive,
                     onClick = { updateLayer { it.copy(reactiveBand = band) } },
                 )
             }
+        }
+
+        SectionHeader(title = "Blend Mode")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(LayerBlendMode.entries) { mode ->
                 SelectablePill(
-                    label = mode.badge,
+                    label = mode.label,
                     selected = layer.blendMode == mode,
+                    accent = SonoraColors.AccentPrimary,
                     onClick = { updateLayer { it.copy(blendMode = mode) } },
                 )
             }
@@ -846,3 +920,150 @@ fun LayersToolSheet(
         }
     }
 }
+
+@Composable
+private fun CustomGradientDialog(
+    initialStartHex: Long,
+    initialEndHex: Long,
+    onApply: (Long, Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var editingStart by remember { mutableStateOf(true) }
+    var startHex by remember(initialStartHex) { mutableLongStateOf(initialStartHex) }
+    var endHex by remember(initialEndHex) { mutableLongStateOf(initialEndHex) }
+
+    val activeHex = if (editingStart) startHex else endHex
+    val hsvInit = remember(editingStart, activeHex) {
+        val out = FloatArray(3)
+        android.graphics.Color.colorToHSV(activeHex.toInt(), out)
+        out
+    }
+    var hue by remember(editingStart) { mutableFloatStateOf(hsvInit[0]) }
+    var sat by remember(editingStart) { mutableFloatStateOf(hsvInit[1].coerceIn(0.05f, 1f)) }
+    var bri by remember(editingStart) { mutableFloatStateOf(hsvInit[2].coerceIn(0.1f, 1f)) }
+
+    fun pushColor(h: Float, s: Float, v: Float) {
+        val argb = android.graphics.Color.HSVToColor(255, floatArrayOf(h, s, v)).toLong() and 0xFFFFFFFFL
+        if (editingStart) startHex = argb else endHex = argb
+    }
+
+    val quickSwatches = listOf(
+        0xFF7C5CFFL, 0xFF00E5C3L, 0xFFFF4D6AL, 0xFFF5A623L, 0xFF38BDF8L, 0xFF818CF8L,
+        0xFFA3E635L, 0xFFEC4899L, 0xFFF97316L, 0xFF22C55EL, 0xFFE879F9L, 0xFFF4F6FAL,
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SonoraColors.BgElevated,
+        title = {
+            Text("Custom Gradient", color = SonoraColors.TextPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Live Gradient Preview
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Brush.horizontalGradient(listOf(Color(startHex), Color(endHex))))
+                        .border(1.dp, SonoraColors.BorderHairline, RoundedCornerShape(10.dp)),
+                )
+
+                // Start vs End toggle
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectablePill(
+                        label = "Start · #%06X".format(startHex and 0xFFFFFFL),
+                        selected = editingStart,
+                        accent = Color(startHex),
+                        onClick = { editingStart = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SelectablePill(
+                        label = "End · #%06X".format(endHex and 0xFFFFFFL),
+                        selected = !editingStart,
+                        accent = Color(endHex),
+                        onClick = { editingStart = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                // Quick swatches
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(quickSwatches) { sw ->
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color(sw))
+                                .border(
+                                    width = if (activeHex == sw) 2.5.dp else 1.dp,
+                                    color = if (activeHex == sw) Color.White else SonoraColors.BorderHairline,
+                                    shape = CircleShape,
+                                )
+                                .clickable {
+                                    val arr = FloatArray(3)
+                                    android.graphics.Color.colorToHSV(sw.toInt(), arr)
+                                    hue = arr[0]
+                                    sat = arr[1]
+                                    bri = arr[2]
+                                    if (editingStart) startHex = sw else endHex = sw
+                                },
+                        )
+                    }
+                }
+
+                PrecisionSlider(
+                    label = "Hue",
+                    value = hue,
+                    defaultValue = hsvInit[0],
+                    range = 0f..360f,
+                    unit = "°",
+                    decimals = 0,
+                    onValueChange = {
+                        hue = it
+                        pushColor(hue, sat, bri)
+                    },
+                )
+                PrecisionSlider(
+                    label = "Saturation",
+                    value = sat * 100f,
+                    defaultValue = hsvInit[1] * 100f,
+                    range = 0f..100f,
+                    unit = "%",
+                    decimals = 0,
+                    onValueChange = {
+                        sat = it / 100f
+                        pushColor(hue, sat, bri)
+                    },
+                )
+                PrecisionSlider(
+                    label = "Brightness",
+                    value = bri * 100f,
+                    defaultValue = hsvInit[2] * 100f,
+                    range = 10f..100f,
+                    unit = "%",
+                    decimals = 0,
+                    onValueChange = {
+                        bri = it / 100f
+                        pushColor(hue, sat, bri)
+                    },
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onApply(startHex, endHex) },
+                colors = ButtonDefaults.buttonColors(containerColor = SonoraColors.AccentPrimary),
+                shape = RoundedCornerShape(10.dp),
+            ) { Text("Apply", color = SonoraColors.TextPrimary) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SonoraColors.TextSecondary)
+            }
+        },
+    )
+}
+

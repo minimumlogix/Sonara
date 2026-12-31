@@ -13,6 +13,7 @@ import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -22,18 +23,23 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.res.ResourcesCompat
 import com.example.R
+import com.example.audio.AudioSpectrumCache
+import com.example.audio.FftSnapshot
+import com.example.audio.SpectrumTimeline
 import com.example.data.AssetMapper
 import com.example.model.AspectRatioPreset
 import com.example.model.DEFAULT_NIGHT_RADIO_URI
 import com.example.model.ExportConfig
 import com.example.model.ExportFormat
 import com.example.model.LutPreset
+import com.example.model.LyricAnimationStyle
+import com.example.model.LyricFontChoice
+import com.example.model.ModTarget
 import com.example.model.ParticleType
 import com.example.model.ProgressBarStyle
 import com.example.model.SonoraProject
-import com.example.model.SpectrumLayer
-import com.example.model.SpectrumType
 import com.example.model.TurntableStyle
 import com.example.model.formatTimecode
 import kotlinx.coroutines.Dispatchers
@@ -81,12 +87,17 @@ class ExportRenderer(private val context: Context) {
 
         when (config.format) {
             ExportFormat.IMAGE_PNG, ExportFormat.IMAGE_JPG -> {
+                val timeline = AudioSpectrumCache.getOrAnalyze(
+                    context = context,
+                    uriString = project.audio.audioUri,
+                    durationFallbackMs = project.audio.durationMs,
+                )
                 val ratios = config.ratios.ifEmpty { setOf(project.aspectRatio) }.toList()
                 var lastSaved = ""
                 ratios.forEachIndexed { idx, ratio ->
                     coroutineContext.ensureActive()
                     val (w, h) = computeDimensions(ratio, config.resolution.shortSide.coerceIn(720, 1080))
-                    val bmp = renderSingleBitmap(project, w, h, snapshotTimeMs)
+                    val bmp = renderSingleBitmap(project, w, h, snapshotTimeMs, timeline)
                     val fileName = "${safeName}_${ratio.label.replace(':', 'x')}_$stamp.${config.format.extension}"
                     val tempFile = File(context.cacheDir, fileName)
                     FileOutputStream(tempFile).use { out ->
@@ -128,18 +139,26 @@ class ExportRenderer(private val context: Context) {
             }
 
             ExportFormat.VIDEO_MP4 -> {
+                val timeline = AudioSpectrumCache.getOrAnalyze(
+                    context = context,
+                    uriString = project.audio.audioUri,
+                    durationFallbackMs = project.audio.durationMs,
+                )
                 val ratios = config.ratios.ifEmpty { setOf(project.aspectRatio) }.toList()
                 var lastOutputPath = ""
                 ratios.forEachIndexed { ratioIdx, ratio ->
                     coroutineContext.ensureActive()
-                    val (outW, outH) = computeDimensions(ratio, config.resolution.shortSide.coerceIn(480, 720))
+                    val requestedShort = config.resolution.shortSide.coerceIn(480, 1080)
+                    val (outW, outH) = computeDimensions(ratio, requestedShort)
                     val fileName = "${safeName}_${ratio.label.replace(':', 'x')}_$stamp.mp4"
                     val tempFile = File(context.cacheDir, fileName)
                     encodeVideoWithAudioMp4(
                         project = project,
+                        ratio = ratio,
                         width = outW,
                         height = outH,
                         config = config,
+                        timeline = timeline,
                         outputFile = tempFile,
                     ) { rp, fps, speed, eta ->
                         val totalP = (ratioIdx + rp) / ratios.size.toFloat()
@@ -166,23 +185,73 @@ class ExportRenderer(private val context: Context) {
         width: Int,
         height: Int,
         timeMs: Long,
+        timeline: SpectrumTimeline?,
     ): Bitmap = withContext(Dispatchers.Default) {
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val assets = loadLoadedAssets(project, width, height)
+        val binsBuf = FloatArray(64)
+        val waveBuf = FloatArray(64)
         try {
-            drawFullFrame(canvas, project, width, height, timeMs, timeMs / 1000f, assets)
+            val fft = sampleFftForFrame(timeline, timeMs, timeMs / 1000f, binsBuf, waveBuf)
+            drawFullFrame(canvas, project, width, height, timeMs, timeMs / 1000f, fft, assets)
         } finally {
             assets.recycle()
         }
         bmp
     }
 
+    private fun sampleFftForFrame(
+        timeline: SpectrumTimeline?,
+        timeMs: Long,
+        timeSec: Float,
+        binsBuf: FloatArray,
+        waveBuf: FloatArray,
+    ): FftSnapshot {
+        if (timeline != null) {
+            return timeline.sampleAt(timeMs, binsBuf, waveBuf)
+        }
+        var subSum = 0f; var bassSum = 0f; var midSum = 0f; var highSum = 0f
+        for (i in 0 until 64) {
+            val v = (abs(sin(timeSec * 3.8f + i * 0.23f)) * 0.55f +
+                abs(cos(timeSec * 1.9f - i * 0.14f)) * 0.35f + 0.10f).coerceIn(0.06f, 1f)
+            binsBuf[i] = v
+            waveBuf[i] = sin(timeSec * 12f + i * 0.35f) * v * 0.7f
+            when {
+                i < 6 -> subSum += v
+                i < 18 -> bassSum += v
+                i < 44 -> midSum += v
+                else -> highSum += v
+            }
+        }
+        val beatPulse = abs(sin(timeSec * 2f * PI.toFloat() * (108f / 60f))).coerceIn(0.1f, 1f)
+        return FftSnapshot(
+            bins = binsBuf,
+            waveform = waveBuf,
+            sub = (subSum / 6f).coerceIn(0f, 1f),
+            bass = (bassSum / 12f).coerceIn(0f, 1f),
+            mid = (midSum / 26f).coerceIn(0f, 1f),
+            high = (highSum / 20f).coerceIn(0f, 1f),
+            beatPulse = beatPulse,
+        )
+    }
+
     private data class LoadedAssets(
         val bgBitmap: Bitmap?,
         val coverBitmap: Bitmap?,
         val particles: List<FloatArray>,
+        val interTypeface: Typeface,
+        val spaceGroteskTypeface: Typeface,
+        val playfairTypeface: Typeface,
+        val jetbrainsMonoTypeface: Typeface,
     ) {
+        fun typefaceFor(choice: LyricFontChoice): Typeface = when (choice) {
+            LyricFontChoice.INTER -> interTypeface
+            LyricFontChoice.SPACE_GROTESK -> spaceGroteskTypeface
+            LyricFontChoice.PLAYFAIR -> playfairTypeface
+            LyricFontChoice.JETBRAINS_MONO -> jetbrainsMonoTypeface
+        }
+
         fun recycle() {
             bgBitmap?.recycle()
             coverBitmap?.recycle()
@@ -190,7 +259,7 @@ class ExportRenderer(private val context: Context) {
     }
 
     private fun loadLoadedAssets(project: SonoraProject, width: Int, height: Int): LoadedAssets {
-        val bgBmp = if (!project.media.backgroundHidden) {
+        val rawBg = if (!project.media.backgroundHidden) {
             loadBitmapFromProjectSource(
                 customUri = project.media.customBackgroundUri,
                 assetId = project.media.backgroundAssetId,
@@ -199,6 +268,10 @@ class ExportRenderer(private val context: Context) {
                 centerCrop = true,
             )
         } else null
+
+        val bgBmp = if (rawBg != null && project.media.backgroundBlur > 0.04f) {
+            applySoftBlur(rawBg, project.media.backgroundBlur)
+        } else rawBg
 
         val coverSize = (min(width, height) * 0.30f * project.media.coverScale).toInt().coerceAtLeast(64)
         val coverBmp = loadBitmapFromProjectSource(
@@ -210,17 +283,42 @@ class ExportRenderer(private val context: Context) {
         )
 
         val rng = Random(42)
-        val seeds = List(60) {
+        val seeds = List(72) {
             floatArrayOf(
                 rng.nextFloat(), // x
                 rng.nextFloat(), // y
-                0.25f + rng.nextFloat() * 0.9f, // speed
-                1.5f + rng.nextFloat() * 4.5f, // size
-                0.22f + rng.nextFloat() * 0.6f, // alpha
+                0.25f + rng.nextFloat() * 0.95f, // speed
+                1.5f + rng.nextFloat() * 5.2f, // size
+                0.20f + rng.nextFloat() * 0.65f, // alpha
                 rng.nextFloat() * 6.28f, // phase
             )
         }
-        return LoadedAssets(bgBmp, coverBmp, seeds)
+
+        val inter = runCatching { ResourcesCompat.getFont(context, R.font.inter) }.getOrNull() ?: Typeface.SANS_SERIF
+        val space = runCatching { ResourcesCompat.getFont(context, R.font.space_grotesk) }.getOrNull() ?: Typeface.SANS_SERIF
+        val playfair = runCatching { ResourcesCompat.getFont(context, R.font.playfair_display) }.getOrNull() ?: Typeface.SERIF
+        val mono = runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull() ?: Typeface.MONOSPACE
+
+        return LoadedAssets(bgBmp, coverBmp, seeds, inter, space, playfair, mono)
+    }
+
+    /** Fast multi-pass downscale/upscale blur that matches Compose Modifier.blur without RenderScript. */
+    private fun applySoftBlur(src: Bitmap, blurAmount: Float): Bitmap {
+        val w = src.width
+        val h = src.height
+        val factor = (1f / (1f + blurAmount.coerceIn(0f, 1f) * 16f)).coerceIn(0.055f, 0.85f)
+        val smallW = (w * factor).toInt().coerceAtLeast(16)
+        val smallH = (h * factor).toInt().coerceAtLeast(16)
+        val midW = ((w + smallW) / 2).coerceAtLeast(smallW)
+        val midH = ((h + smallH) / 2).coerceAtLeast(smallH)
+
+        val pass1 = Bitmap.createScaledBitmap(src, midW, midH, true)
+        val pass2 = Bitmap.createScaledBitmap(pass1, smallW, smallH, true)
+        if (pass1 != src && pass1 != pass2) pass1.recycle()
+        val out = Bitmap.createScaledBitmap(pass2, w, h, true)
+        if (pass2 != out) pass2.recycle()
+        if (src != out) src.recycle()
+        return out
     }
 
     private fun loadBitmapFromProjectSource(
@@ -266,6 +364,15 @@ class ExportRenderer(private val context: Context) {
         return out
     }
 
+    private fun lerpArgb(c1: Int, c2: Int, t: Float): Int {
+        val k = t.coerceIn(0f, 1f)
+        val a = (Color.alpha(c1) + (Color.alpha(c2) - Color.alpha(c1)) * k).toInt().coerceIn(0, 255)
+        val r = (Color.red(c1) + (Color.red(c2) - Color.red(c1)) * k).toInt().coerceIn(0, 255)
+        val g = (Color.green(c1) + (Color.green(c2) - Color.green(c1)) * k).toInt().coerceIn(0, 255)
+        val b = (Color.blue(c1) + (Color.blue(c2) - Color.blue(c1)) * k).toInt().coerceIn(0, 255)
+        return Color.argb(a, r, g, b)
+    }
+
     private fun drawFullFrame(
         canvas: Canvas,
         project: SonoraProject,
@@ -273,18 +380,40 @@ class ExportRenderer(private val context: Context) {
         h: Int,
         timeMs: Long,
         timeSec: Float,
+        fft: FftSnapshot,
         assets: LoadedAssets,
     ) {
         val fw = w.toFloat()
         val fh = h.toFloat()
         val cx = fw * 0.5f
         val cy = fh * 0.5f
+        val uiScale = min(fw, fh) / 360f
 
-        // 1. Background
+        fun modValue(target: ModTarget): Float = project.modulations
+            .filter { it.target == target }
+            .sumOf { (fft.energyFor(it.band) * it.amount).toDouble() }
+            .toFloat()
+
+        val beatZoomScale = (1f + (project.fx.beatZoom * 0.08f * fft.sub) + modValue(ModTarget.BG_SCALE) * 0.07f +
+            (if (project.fx.kenBurnsEnabled) sin(timeSec * 0.22f) * 0.025f else 0f)).coerceAtLeast(1.04f)
+        val shakePower = project.fx.cameraShake * 8f + abs(modValue(ModTarget.SHAKE)) * 14f
+        val shakeX = if (shakePower > 0.2f) sin(timeSec * 37f) * fft.beatPulse * shakePower * uiScale else 0f
+        val shakeY = if (shakePower > 0.2f) cos(timeSec * 41f) * fft.beatPulse * shakePower * uiScale else 0f
+        val bloomBoost = modValue(ModTarget.BLOOM).coerceIn(0f, 0.7f) + project.fx.bloom * 0.5f
+        val specModScale = modValue(ModTarget.SPECTRUM_SCALE) * 0.22f
+        val albumPulse = 1f + modValue(ModTarget.ALBUM_PULSE) * 0.08f + fft.bass * 0.04f
+
+        canvas.save()
+        canvas.translate(shakeX, shakeY)
+
+        // 1. Background (with Beat Zoom & Ken Burns scaling)
         canvas.drawColor(Color.rgb(9, 10, 12))
         if (assets.bgBitmap != null && !project.media.backgroundHidden) {
-            canvas.drawBitmap(assets.bgBitmap, 0f, 0f, null)
-            val dimAlpha = (project.media.backgroundDim * 255).toInt().coerceIn(0, 225)
+            canvas.save()
+            canvas.scale(beatZoomScale, beatZoomScale, cx, cy)
+            canvas.drawBitmap(assets.bgBitmap, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+            canvas.restore()
+            val dimAlpha = (project.media.backgroundDim.coerceIn(0f, 0.85f) * 255).toInt().coerceIn(0, 225)
             canvas.drawColor(Color.argb(dimAlpha, 9, 10, 12))
         } else if (!project.media.backgroundHidden) {
             val p = Paint().apply {
@@ -293,321 +422,468 @@ class ExportRenderer(private val context: Context) {
             canvas.drawRect(0f, 0f, fw, fh, p)
         }
 
-        // LUT Tint Overlay
+        // LUT & Temperature Tint Overlays
         if (project.fx.lutPreset != LutPreset.NONE) {
             canvas.drawColor(project.fx.lutPreset.tintHex.toInt())
         }
-
-        // Simulated spectral bins at timeSec
-        val bins = FloatArray(64) { i ->
-            val v = abs(sin(timeSec * 3.8f + i * 0.23f)) * 0.55f +
-                abs(cos(timeSec * 1.9f - i * 0.14f)) * 0.35f + 0.10f
-            v.coerceIn(0.06f, 1f)
+        when {
+            project.fx.temperature > 0.05f ->
+                canvas.drawColor(Color.argb((project.fx.temperature * 0.16f * 255).toInt().coerceIn(0, 80), 255, 169, 77))
+            project.fx.temperature < -0.05f ->
+                canvas.drawColor(Color.argb((-project.fx.temperature * 0.16f * 255).toInt().coerceIn(0, 80), 77, 171, 247))
         }
-        val bassPulse = abs(sin(timeSec * 2f * PI.toFloat() * (92f / 60f))).coerceIn(0.1f, 1f)
 
-        // Ambient center glow
+        // Dual Ambient Radial Glow matching LiveStudioCanvas
         if (project.media.ambientGlowEnabled) {
             val first = project.spectrumLayers.firstOrNull()
             val c1 = first?.startColorHex?.toInt() ?: 0xFF7C5CFF.toInt()
-            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                val r = min(fw, fh) * (0.42f + bassPulse * 0.1f)
+            val c2 = first?.endColorHex?.toInt() ?: 0xFF00E5C3.toInt()
+            val pulseR = min(fw, fh) * (0.42f + fft.bass * 0.14f)
+            val glowAlpha1 = (0.22f * bloomBoost.coerceAtMost(1f) * 255).toInt().coerceIn(0, 120)
+            val glowAlpha2 = (0.14f * bloomBoost.coerceAtMost(1f) * 255).toInt().coerceIn(0, 90)
+            val gPaint1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
-                    cx, cy, r,
-                    Color.argb(72, Color.red(c1), Color.green(c1), Color.blue(c1)),
+                    cx, cy, pulseR,
+                    Color.argb(glowAlpha1, Color.red(c1), Color.green(c1), Color.blue(c1)),
                     Color.TRANSPARENT,
                     Shader.TileMode.CLAMP,
                 )
             }
-            canvas.drawCircle(cx, cy, min(fw, fh) * 0.52f, glowPaint)
+            canvas.drawCircle(cx, cy, pulseR, gPaint1)
+            val gPaint2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    fw * 0.65f, fh * 0.45f, pulseR * 0.8f,
+                    Color.argb(glowAlpha2, Color.red(c2), Color.green(c2), Color.blue(c2)),
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawCircle(fw * 0.65f, fh * 0.45f, pulseR * 0.8f, gPaint2)
         }
 
-        // 2. All Visible Spectrum Layers (respecting offsetX/Y, scale, rotation, opacity, colors)
+        // 2. All Visible Spectrum Layers (Full 12-engine parity via ExportSpectrumDrawers.kt)
         project.spectrumLayers.filter { it.visible }.forEach { layer ->
-            drawExportSpectrumLayer(canvas, layer, fw, fh, bins, timeSec, bassPulse)
+            drawExportSpectrumLayerParity(canvas, layer, fw, fh, fft, timeSec, bloomBoost, specModScale)
         }
 
-        // 3. Atmosphere Particles
+        // 3. Atmosphere Particles (All 7 types matching LiveStudioCanvas)
         if (project.fx.particleType != ParticleType.NONE && project.fx.particleDensity > 0.02f) {
-            val count = (assets.particles.size * project.fx.particleDensity).toInt().coerceAtLeast(4)
-            val t = timeSec * (0.4f + project.fx.particleSpeed * 1.3f)
+            val active = (assets.particles.size * project.fx.particleDensity.coerceIn(0f, 1f)).toInt().coerceAtLeast(4)
+            val pSpeed = project.fx.particleSpeed * (1f + abs(modValue(ModTarget.PARTICLE_SPEED)) * 0.8f)
+            val t = timeSec * (0.4f + pSpeed * 1.4f)
             val pPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-            for (i in 0 until count) {
+            for (i in 0 until active) {
                 val s = assets.particles[i]
-                val alpha = (s[4] * 180).toInt().coerceIn(20, 220)
                 when (project.fx.particleType) {
                     ParticleType.RAIN -> {
-                        val px = ((s[0] + t * project.fx.particleWind * 0.3f) % 1f + 1f) % 1f * fw
-                        val py = ((s[1] + t * s[2] * 0.8f) % 1f) * fh
-                        pPaint.color = Color.argb(alpha / 2, 165, 216, 255)
-                        pPaint.strokeWidth = 2f
-                        canvas.drawLine(px, py, px + project.fx.particleWind * 14f, py + 18f, pPaint)
+                        val px = ((s[0] + t * project.fx.particleWind * 0.35f) % 1f + 1f) % 1f * fw
+                        val py = ((s[1] + t * s[2] * 0.85f) % 1f) * fh
+                        pPaint.color = Color.argb((s[4] * 0.48f * 255).toInt().coerceIn(0, 255), 165, 216, 255)
+                        pPaint.strokeWidth = 1.4f * uiScale
+                        pPaint.strokeCap = Paint.Cap.ROUND
+                        canvas.drawLine(px, py, px + project.fx.particleWind * 14f * uiScale, py + (14f + s[3] * 3.5f) * uiScale, pPaint)
+                    }
+                    ParticleType.SNOW -> {
+                        val px = ((s[0] + sin(t * 0.7f + s[5]) * 0.04f + t * project.fx.particleWind * 0.1f) % 1f + 1f) % 1f * fw
+                        val py = ((s[1] + t * s[2] * 0.22f) % 1f) * fh
+                        pPaint.color = Color.argb((s[4] * 0.65f * 255).toInt().coerceIn(0, 255), 255, 255, 255)
+                        canvas.drawCircle(px, py, s[3] * 0.9f * uiScale, pPaint)
                     }
                     ParticleType.EMBERS -> {
-                        val px = ((s[0] + sin(t * 1.2f + s[5]) * 0.03f) % 1f + 1f) % 1f * fw
-                        val py = (((1f - s[1]) - t * s[2] * 0.32f) % 1f + 1f) % 1f * fh
-                        pPaint.color = Color.argb(alpha, 255, 136, 51)
-                        canvas.drawCircle(px, py, s[3], pPaint)
+                        val px = ((s[0] + sin(t * 1.4f + s[5]) * 0.03f) % 1f + 1f) % 1f * fw
+                        val py = (((1f - s[1]) - t * s[2] * 0.35f) % 1f + 1f) % 1f * fh
+                        val emA = (s[4] * (0.7f + fft.high * 0.3f) * 255).toInt().coerceIn(0, 255)
+                        pPaint.color = Color.argb(emA, 255, 136, 51)
+                        canvas.drawCircle(px, py, s[3] * 0.9f * uiScale, pPaint)
                     }
                     ParticleType.BOKEH -> {
                         val px = ((s[0] + sin(t * 0.2f + s[5]) * 0.05f) % 1f + 1f) % 1f * fw
                         val py = ((s[1] + cos(t * 0.16f + s[5]) * 0.05f) % 1f + 1f) % 1f * fh
                         val isViolet = i % 2 == 0
-                        pPaint.color = Color.argb(46, if (isViolet) 124 else 0, if (isViolet) 92 else 229, if (isViolet) 255 else 195)
-                        canvas.drawCircle(px, py, s[3] * 4.5f, pPaint)
+                        pPaint.color = Color.argb((s[4] * 0.18f * 255).toInt().coerceIn(0, 120), if (isViolet) 124 else 0, if (isViolet) 92 else 229, if (isViolet) 255 else 195)
+                        canvas.drawCircle(px, py, s[3] * 4.2f * uiScale, pPaint)
                     }
-                    else -> {
+                    ParticleType.PETALS -> {
+                        val px = ((s[0] + sin(t * 0.9f + s[5]) * 0.06f + t * project.fx.particleWind * 0.15f) % 1f + 1f) % 1f * fw
+                        val py = ((s[1] + t * s[2] * 0.28f) % 1f) * fh
+                        pPaint.color = Color.argb((s[4] * 0.65f * 255).toInt().coerceIn(0, 255), 255, 157, 184)
+                        val pw = s[3] * 2.2f * uiScale
+                        val ph = s[3] * 1.2f * uiScale
+                        canvas.drawRoundRect(RectF(px, py, px + pw, py + ph), 4f * uiScale, 4f * uiScale, pPaint)
+                    }
+                    ParticleType.SMOKE -> {
+                        val px = ((s[0] + sin(t * 0.3f + s[5]) * 0.06f) % 1f + 1f) % 1f * fw
+                        val py = (((1f - s[1]) - t * s[2] * 0.12f) % 1f + 1f) % 1f * fh
+                        pPaint.color = Color.argb((s[4] * 0.07f * 255).toInt().coerceIn(0, 60), 255, 255, 255)
+                        canvas.drawCircle(px, py, s[3] * 9f * uiScale, pPaint)
+                    }
+                    ParticleType.DUST -> {
                         val px = ((s[0] + sin(t * 0.45f + s[5]) * 0.04f) % 1f + 1f) % 1f * fw
                         val py = ((s[1] + cos(t * 0.35f + s[5]) * 0.04f) % 1f + 1f) % 1f * fh
-                        pPaint.color = Color.argb(alpha, 255, 255, 255)
-                        canvas.drawCircle(px, py, s[3] * 0.8f, pPaint)
+                        pPaint.color = Color.argb((s[4] * 0.55f * 255).toInt().coerceIn(0, 255), 255, 255, 255)
+                        canvas.drawCircle(px, py, s[3] * 0.55f * uiScale, pPaint)
                     }
+                    ParticleType.NONE -> Unit
                 }
             }
         }
 
-        // 4. Cover Art / Vinyl / Cassette at stored offsets
+        // 4. Cover Art / Vinyl / Cassette at stored offsets (with albumPulse)
         val coverCenterX = cx + project.media.coverOffsetX * fw
         val coverCenterY = cy + project.media.coverOffsetY * fh
         val coverSize = min(fw, fh) * 0.30f * project.media.coverScale
 
-        if (project.widgets.turntableStyle == TurntableStyle.VINYL) {
-            val vx = cx + project.widgets.turntableOffsetX * fw
-            val vy = cy + project.widgets.turntableOffsetY * fh
-            val r = coverSize * 0.56f
-            canvas.drawCircle(vx, vy, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(10, 11, 14) })
-            val grooveP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 1.5f
-                color = Color.argb(26, 255, 255, 255)
+        when (project.widgets.turntableStyle) {
+            TurntableStyle.VINYL -> {
+                val vx = cx + project.widgets.turntableOffsetX * fw
+                val vy = cy + project.widgets.turntableOffsetY * fh
+                val vr = coverSize * 1.18f * 0.46f * albumPulse
+                canvas.drawCircle(vx, vy, vr, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(10, 11, 14) })
+                val grooveP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.2f * uiScale
+                }
+                for (g in 1..6) {
+                    grooveP.color = Color.argb(if (g % 2 == 0) 22 else 10, 255, 255, 255)
+                    canvas.drawCircle(vx, vy, vr * (0.48f + g * 0.075f), grooveP)
+                }
+                // Rotating glossy sheen arc
+                canvas.save()
+                canvas.rotate((timeSec * 36f) % 360f, vx, vy)
+                val sheenP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = vr * 0.22f
+                    color = Color.argb(36, 255, 255, 255)
+                }
+                canvas.drawArc(RectF(vx - vr * 0.82f, vy - vr * 0.82f, vx + vr * 0.82f, vy + vr * 0.82f), -20f, 45f, false, sheenP)
+                canvas.restore()
+                assets.coverBitmap?.let { bmp ->
+                    val labelR = vr * 0.45f
+                    val clipPath = Path().apply { addCircle(vx, vy, labelR, Path.Direction.CW) }
+                    canvas.save()
+                    canvas.clipPath(clipPath)
+                    canvas.rotate((timeSec * 42f) % 360f, vx, vy)
+                    canvas.drawBitmap(bmp, null, RectF(vx - labelR, vy - labelR, vx + labelR, vy + labelR), Paint(Paint.FILTER_BITMAP_FLAG))
+                    canvas.restore()
+                    canvas.drawCircle(
+                        vx, vy, labelR,
+                        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE; strokeWidth = 2f * uiScale; color = Color.argb(52, 255, 255, 255)
+                        },
+                    )
+                }
+                // Center spindle hole
+                canvas.drawCircle(vx, vy, 4f * uiScale, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(9, 10, 12) })
+                canvas.drawCircle(
+                    vx, vy, 4f * uiScale,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE; strokeWidth = 1f * uiScale; color = Color.argb(102, 255, 255, 255)
+                    },
+                )
             }
-            for (g in 1..6) canvas.drawCircle(vx, vy, r * (0.48f + g * 0.075f), grooveP)
-            assets.coverBitmap?.let { bmp ->
-                val clipPath = Path().apply { addCircle(vx, vy, r * 0.42f, Path.Direction.CW) }
+            TurntableStyle.CASSETTE -> {
+                val tx = cx + project.widgets.turntableOffsetX * fw
+                val ty = cy + project.widgets.turntableOffsetY * fh
+                val cw = 144f * uiScale * albumPulse
+                val ch = 92f * uiScale * albumPulse
+                val body = RectF(tx - cw * 0.5f, ty - ch * 0.5f, tx + cw * 0.5f, ty + ch * 0.5f)
+                canvas.drawRoundRect(body, 10f * uiScale, 10f * uiScale, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(216, 21, 24, 31) })
+                canvas.drawRoundRect(
+                    body, 10f * uiScale, 10f * uiScale,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE; strokeWidth = 1f * uiScale; color = Color.argb(46, 255, 255, 255)
+                    },
+                )
+                val labelP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    typeface = assets.jetbrainsMonoTypeface
+                    textAlign = Paint.Align.CENTER
+                    textSize = 8f * uiScale
+                }
+                canvas.drawText(project.widgets.trackTitle.uppercase().take(20), tx, body.top + 18f * uiScale, labelP)
+                val win = RectF(body.left + 10f * uiScale, body.top + 28f * uiScale, body.right - 10f * uiScale, body.bottom - 24f * uiScale)
+                canvas.drawRoundRect(win, 6f * uiScale, 6f * uiScale, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(10, 11, 14) })
+                val spokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 1.8f * uiScale; color = Color.argb(153, 255, 255, 255)
+                }
+                val reelR = 11.5f * uiScale
+                listOf(win.left + win.width() * 0.30f, win.left + win.width() * 0.70f).forEach { rx ->
+                    val ry = win.centerY()
+                    canvas.save()
+                    canvas.rotate((timeSec * 90f) % 360f, rx, ry)
+                    canvas.drawCircle(rx, ry, reelR, spokeP)
+                    for (k in 0 until 6) {
+                        val a = k * PI.toFloat() / 3f
+                        canvas.drawLine(rx + cos(a) * reelR * 0.4f, ry + sin(a) * reelR * 0.4f, rx + cos(a) * reelR, ry + sin(a) * reelR, spokeP)
+                    }
+                    canvas.restore()
+                }
+                val slotW = cw * 0.65f
+                canvas.drawRoundRect(
+                    RectF(tx - slotW * 0.5f, body.bottom - 14f * uiScale, tx + slotW * 0.5f, body.bottom - 8f * uiScale),
+                    3f * uiScale, 3f * uiScale,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(30, 255, 255, 255) },
+                )
+            }
+            TurntableStyle.NONE -> if (project.media.showCoverFrame && assets.coverBitmap != null) {
+                val s = coverSize * albumPulse
+                val left = coverCenterX - s * 0.5f
+                val top = coverCenterY - s * 0.5f
+                val rect = RectF(left, top, left + s, top + s)
+                val corner = (project.media.coverCornerRadius * uiScale).coerceAtLeast(4f)
+                val clipPath = Path().apply { addRoundRect(rect, corner, corner, Path.Direction.CW) }
                 canvas.save()
                 canvas.clipPath(clipPath)
-                canvas.rotate((timeSec * 42f) % 360f, vx, vy)
-                canvas.drawBitmap(bmp, null, RectF(vx - r * 0.42f, vy - r * 0.42f, vx + r * 0.42f, vy + r * 0.42f), null)
+                val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                    alpha = (project.media.coverOpacity * 255).toInt().coerceIn(0, 255)
+                }
+                canvas.drawBitmap(assets.coverBitmap, null, rect, bmpPaint)
                 canvas.restore()
+                canvas.drawRoundRect(
+                    rect, corner, corner,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE; strokeWidth = 1.2f * uiScale; color = Color.argb(56, 255, 255, 255)
+                    },
+                )
             }
-        } else if (project.media.showCoverFrame && assets.coverBitmap != null) {
-            val left = coverCenterX - coverSize * 0.5f
-            val top = coverCenterY - coverSize * 0.5f
-            val rect = RectF(left, top, left + coverSize, top + coverSize)
-            val corner = (project.media.coverCornerRadius * (fw / 360f)).coerceAtLeast(4f)
-            val clipPath = Path().apply { addRoundRect(rect, corner, corner, Path.Direction.CW) }
-            canvas.save()
-            canvas.clipPath(clipPath)
-            val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                alpha = (project.media.coverOpacity * 255).toInt().coerceIn(0, 255)
-            }
-            canvas.drawBitmap(assets.coverBitmap, null, rect, bmpPaint)
-            canvas.restore()
-            canvas.drawRoundRect(
-                rect, corner, corner,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = 2f
-                    color = Color.argb(65, 255, 255, 255)
-                },
-            )
         }
 
-        // 5. Track Info Card at stored offsets
+        // 5. Track Info Card at stored offsets (matching Space Grotesk + Inter)
         if (project.widgets.showTrackCard) {
             val tx = cx + project.widgets.trackCardOffsetX * fw
             val ty = cy + project.widgets.trackCardOffsetY * fh
+            val titleSize = (if (project.aspectRatio == AspectRatioPreset.RATIO_9_16) 15f else 13f) * uiScale
             val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
+                typeface = Typeface.create(assets.spaceGroteskTypeface, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
-                textSize = min(fw, fh) * 0.044f
-                isFakeBoldText = true
-                letterSpacing = 0.08f
-                setShadowLayer(8f, 0f, 2f, Color.argb(180, 0, 0, 0))
+                textSize = titleSize
+                letterSpacing = 0.14f
+                setShadowLayer(8f * uiScale, 0f, 2f * uiScale, Color.argb(180, 0, 0, 0))
             }
             val artistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.rgb(190, 198, 212)
+                color = Color.rgb(186, 194, 208)
+                typeface = assets.interTypeface
                 textAlign = Paint.Align.CENTER
-                textSize = min(fw, fh) * 0.026f
-                setShadowLayer(6f, 0f, 2f, Color.argb(160, 0, 0, 0))
+                textSize = 10f * uiScale
+                letterSpacing = 0.08f
+                setShadowLayer(6f * uiScale, 0f, 2f * uiScale, Color.argb(160, 0, 0, 0))
             }
             canvas.drawText(project.widgets.trackTitle.uppercase(), tx, ty, titlePaint)
-            canvas.drawText(project.widgets.artistName, tx, ty + min(fw, fh) * 0.036f, artistPaint)
+            canvas.drawText(project.widgets.artistName, tx, ty + 14f * uiScale, artistPaint)
         }
 
-        // 6. Synced Lyrics at stored offsets
+        // 6. Synced Lyrics with exact Font, Karaoke, Typewriter, Fade, Slide, Letter Spacing, Pill & Shadow
         if (project.lyrics.enabled && project.lyrics.lines.isNotEmpty()) {
-            val activeLine = project.lyrics.lines.lastOrNull { it.timestampMs <= timeMs } ?: project.lyrics.lines.first()
-            val lx = cx + project.lyrics.offsetX * fw
-            val ly = cy + project.lyrics.offsetY * fh
-            val lyricPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = project.lyrics.textColorHex.toInt()
-                textAlign = Paint.Align.CENTER
-                textSize = (project.lyrics.fontSizeSp * (min(fw, fh) / 560f)).coerceIn(18f, 54f)
-                isFakeBoldText = true
-                setShadowLayer(10f, 0f, 3f, Color.argb(210, 0, 0, 0))
+            val lines = project.lyrics.lines
+            val activeIdx = lines.indexOfLast { it.timestampMs <= timeMs }.coerceAtLeast(0)
+            val current = lines[activeIdx]
+            val nextTime = lines.getOrNull(activeIdx + 1)?.timestampMs ?: project.audio.durationMs
+            val lineDur = (nextTime - current.timestampMs).coerceAtLeast(600L)
+            val lineProgress = ((timeMs - current.timestampMs).toFloat() / lineDur).coerceIn(0f, 1f)
+
+            val displayText = when (project.lyrics.animation) {
+                LyricAnimationStyle.TYPEWRITER -> {
+                    val count = (current.text.length * (lineProgress * 1.4f).coerceIn(0f, 1f)).toInt().coerceAtLeast(1)
+                    current.text.take(count)
+                }
+                else -> current.text
             }
+
+            val animAlpha = when (project.lyrics.animation) {
+                LyricAnimationStyle.FADE, LyricAnimationStyle.BLUR_IN ->
+                    (lineProgress * 5f).coerceIn(0.15f, 1f) * ((1f - lineProgress) * 5f).coerceIn(0.25f, 1f)
+                else -> 1f
+            }
+            val slideY = if (project.lyrics.animation == LyricAnimationStyle.SLIDE) {
+                (1f - (lineProgress * 6f).coerceIn(0f, 1f)) * 12f * uiScale
+            } else 0f
+
+            val baseColor = project.lyrics.textColorHex.toInt()
+            val textColor = if (project.lyrics.animation == LyricAnimationStyle.KARAOKE && lineProgress > 0.08f) {
+                lerpArgb(baseColor, project.lyrics.highlightColorHex.toInt(), (lineProgress * 1.2f).coerceIn(0f, 1f))
+            } else baseColor
+
+            val lx = cx + project.lyrics.offsetX * fw
+            val ly = cy + project.lyrics.offsetY * fh + slideY
+            val fontSizePx = (project.lyrics.fontSizeSp * 0.62f * uiScale).coerceAtLeast(12f)
+            val lyricPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(
+                    (Color.alpha(textColor) * animAlpha).toInt().coerceIn(0, 255),
+                    Color.red(textColor), Color.green(textColor), Color.blue(textColor),
+                )
+                typeface = Typeface.create(assets.typefaceFor(project.lyrics.font), Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+                textSize = fontSizePx
+                letterSpacing = (project.lyrics.letterSpacing / 16f).coerceIn(-0.08f, 0.35f)
+                if (project.lyrics.dropShadow) {
+                    setShadowLayer(8f * uiScale, 0f, 2f * uiScale, Color.argb((215 * animAlpha).toInt(), 0, 0, 0))
+                }
+            }
+            val maxTextW = fw * 0.84f
+            val wrappedLines = wrapTextToTwoLines(displayText, lyricPaint, maxTextW)
+            val lineHeight = fontSizePx * 1.24f
+            val blockTop = ly - (wrappedLines.size - 1) * lineHeight * 0.5f
             if (project.lyrics.showPillBackground) {
-                val tw = lyricPaint.measureText(activeLine.text)
-                val padX = 24f
-                val padY = 14f
+                val widest = wrappedLines.maxOfOrNull { lyricPaint.measureText(it) } ?: 0f
+                val padX = 12f * uiScale
+                val padY = 6f * uiScale
+                val top = blockTop - fontSizePx - padY * 0.35f
+                val bot = blockTop + (wrappedLines.size - 1) * lineHeight + padY * 1.4f
                 canvas.drawRoundRect(
-                    RectF(lx - tw * 0.5f - padX, ly - lyricPaint.textSize - padY * 0.4f, lx + tw * 0.5f + padX, ly + padY),
-                    14f, 14f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(150, 0, 0, 0) },
+                    RectF(lx - widest * 0.5f - padX, top, lx + widest * 0.5f + padX, bot),
+                    10f * uiScale, 10f * uiScale,
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb((142 * animAlpha).toInt(), 0, 0, 0) },
                 )
             }
-            canvas.drawText(activeLine.text, lx, ly, lyricPaint)
+            wrappedLines.forEachIndexed { i, ln ->
+                canvas.drawText(ln, lx, blockTop + i * lineHeight, lyricPaint)
+            }
         }
 
-        // 7. Progress Bar & Timer
+        // 7. Progress Bar (Circular Arc / Pill / Thin Line) & Timer (with remaining toggle)
         val dur = project.audio.durationMs.coerceAtLeast(1000L)
         val prog = (timeMs.toFloat() / dur).coerceIn(0f, 1f)
         val barCol = project.spectrumLayers.firstOrNull()?.endColorHex?.toInt() ?: 0xFF00E5C3.toInt()
+        if (project.widgets.progressBarStyle == ProgressBarStyle.CIRCULAR_ARC) {
+            val arcR = coverSize * 1.48f * 0.5f
+            val arcRect = RectF(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
+            val bgArcP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeWidth = 3f * uiScale; strokeCap = Paint.Cap.ROUND; color = Color.argb(36, 255, 255, 255)
+            }
+            val fgArcP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeWidth = 3.5f * uiScale; strokeCap = Paint.Cap.ROUND; color = barCol
+            }
+            canvas.drawArc(arcRect, -90f, 360f, false, bgArcP)
+            canvas.drawArc(arcRect, -90f, 360f * prog, false, fgArcP)
+        }
+        val padH = 18f * uiScale
+        val padB = 10f * uiScale
         if (project.widgets.progressBarStyle == ProgressBarStyle.THIN_LINE ||
             project.widgets.progressBarStyle == ProgressBarStyle.PILL
         ) {
-            val barW = fw * 0.86f
-            val left = (fw - barW) * 0.5f
-            val barY = fh * 0.905f
-            val barH = if (project.widgets.progressBarStyle == ProgressBarStyle.PILL) 8f else 4f
-            canvas.drawRoundRect(RectF(left, barY, left + barW, barY + barH), barH, barH, Paint().apply { color = Color.argb(55, 255, 255, 255) })
-            canvas.drawRoundRect(RectF(left, barY, left + barW * prog, barY + barH), barH, barH, Paint().apply { color = barCol })
+            val barW = (fw - padH * 2f).coerceAtLeast(40f)
+            val barH = (if (project.widgets.progressBarStyle == ProgressBarStyle.PILL) 4f else 2f) * uiScale
+            val barY = fh - padB - (if (project.widgets.showTimer) 16f * uiScale else 0f) - barH
+            canvas.drawRoundRect(RectF(padH, barY, padH + barW, barY + barH), barH, barH, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(46, 255, 255, 255) })
+            canvas.drawRoundRect(RectF(padH, barY, padH + barW * prog, barY + barH), barH, barH, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = barCol })
         }
         if (project.widgets.showTimer) {
             val tPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(210, 230, 236, 245)
-                textSize = min(fw, fh) * 0.024f
+                typeface = assets.jetbrainsMonoTypeface
+                color = Color.argb(204, 240, 243, 248)
+                textSize = 9f * uiScale
             }
-            canvas.drawText(formatTimecode(timeMs), fw * 0.07f, fh * 0.95f, tPaint)
+            val ty = fh - padB
+            canvas.drawText(formatTimecode(timeMs), padH, ty, tPaint)
             tPaint.textAlign = Paint.Align.RIGHT
-            canvas.drawText(formatTimecode(dur), fw * 0.93f, fh * 0.95f, tPaint)
+            tPaint.color = Color.argb(216, 160, 169, 184)
+            val rightText = if (project.widgets.showRemainingTime) {
+                "-${formatTimecode((dur - timeMs).coerceAtLeast(0L))}"
+            } else {
+                formatTimecode(dur)
+            }
+            canvas.drawText(rightText, fw - padH, ty, tPaint)
         }
 
-        // 8. Vignette
+        // 8. Optics FX Overlays (Vignette, VHS Scanlines, Film Grain, Chromatic Aberration)
         if (project.fx.vignette > 0.02f) {
             val vPaint = Paint().apply {
                 shader = RadialGradient(
-                    cx, cy, maxOf(fw, fh) * 0.72f,
+                    cx, cy, maxOf(fw, fh) * 0.68f,
                     Color.TRANSPARENT,
-                    Color.argb((project.fx.vignette * 195).toInt().coerceIn(0, 220), 0, 0, 0),
+                    Color.argb((project.fx.vignette * 0.82f * 255).toInt().coerceIn(0, 220), 0, 0, 0),
                     Shader.TileMode.CLAMP,
                 )
             }
             canvas.drawRect(0f, 0f, fw, fh, vPaint)
         }
+        if (project.fx.vhsScanlines > 0.02f) {
+            val sPaint = Paint().apply {
+                color = Color.argb((project.fx.vhsScanlines * 0.25f).coerceAtMost(0.32f).let { (it * 255).toInt() }, 0, 0, 0)
+                strokeWidth = 1.5f * uiScale
+            }
+            var y = 0f
+            val step = 5f * uiScale
+            while (y < fh) {
+                canvas.drawLine(0f, y, fw, y, sPaint)
+                y += step
+            }
+        }
+        if (project.fx.filmGrain > 0.03f) {
+            val dots = (project.fx.filmGrain * 180).toInt()
+            val rng = Random((timeSec * 12f).toInt())
+            val gPaint = Paint().apply {
+                color = Color.argb((project.fx.filmGrain * 0.14f * 255).toInt().coerceIn(4, 65), 255, 255, 255)
+            }
+            for (i in 0 until dots) {
+                canvas.drawCircle(rng.nextFloat() * fw, rng.nextFloat() * fh, 1.1f * uiScale, gPaint)
+            }
+        }
+        if (project.fx.chromaticAberration > 0.08f) {
+            val off = project.fx.chromaticAberration * 5f * (0.4f + fft.beatPulse * 0.8f) * uiScale
+            val cPaint = Paint().apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 4f * uiScale
+            }
+            val ca = (0.06f * project.fx.chromaticAberration * 255).toInt().coerceIn(6, 50)
+            cPaint.color = Color.argb(ca, 255, 77, 106)
+            canvas.drawRect(-off, 0f, fw - off, fh, cPaint)
+            cPaint.color = Color.argb(ca, 0, 229, 195)
+            canvas.drawRect(off, 0f, fw + off, fh, cPaint)
+        }
+
+        canvas.restore()
     }
 
-    private fun drawExportSpectrumLayer(
-        canvas: Canvas,
-        layer: SpectrumLayer,
-        fw: Float,
-        fh: Float,
-        bins: FloatArray,
-        timeSec: Float,
-        bassPulse: Float,
-    ) {
-        val startCol = layer.startColorHex.toInt()
-        val endCol = layer.endColorHex.toInt()
-        val alpha = (layer.opacity * 255).toInt().coerceIn(10, 255)
-        val cx = fw * (0.5f + layer.offsetX)
-        val cy = fh * (0.5f + layer.offsetY)
-        val dynScale = layer.scale * (1f + bassPulse * 0.08f * layer.reactivity)
-
-        canvas.save()
-        canvas.translate(cx - fw * 0.5f, cy - fh * 0.5f)
-        canvas.rotate(layer.rotationDeg, fw * 0.5f, fh * 0.5f)
-        canvas.scale(dynScale, dynScale, fw * 0.5f, fh * 0.5f)
-
-        val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(fw * 0.1f, 0f, fw * 0.9f, 0f, startCol, endCol, Shader.TileMode.CLAMP)
-            this.alpha = alpha
-        }
-
-        when (layer.type) {
-            SpectrumType.CIRCULAR_RING, SpectrumType.RADIAL_HALO, SpectrumType.PARTICLE_ORBITALS -> {
-                val baseR = min(fw, fh) * (if (layer.type == SpectrumType.RADIAL_HALO) 0.29f else 0.23f)
-                val count = layer.barCount.coerceIn(24, 72)
-                val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = ((2f * PI.toFloat() * baseR / count) * 0.62f).coerceIn(3f, 14f)
-                    strokeCap = Paint.Cap.ROUND
-                    color = startCol
-                    this.alpha = if (layer.type == SpectrumType.RADIAL_HALO) alpha / 2 else alpha
-                }
-                for (i in 0 until count) {
-                    val b = bins[(i * bins.size / count).coerceIn(0, bins.lastIndex)]
-                    val angle = (i.toFloat() / count) * 2f * PI.toFloat() - PI.toFloat() * 0.5f
-                    val len = b * baseR * 0.42f * layer.reactivity
-                    val r0 = baseR
-                    val r1 = baseR + len
-                    strokeP.color = if (i % 2 == 0) startCol else endCol
-                    canvas.drawLine(
-                        fw * 0.5f + cos(angle) * r0,
-                        fh * 0.5f + sin(angle) * r0,
-                        fw * 0.5f + cos(angle) * r1,
-                        fh * 0.5f + sin(angle) * r1,
-                        strokeP,
-                    )
-                }
-            }
-            SpectrumType.BEZIER_WAVE, SpectrumType.OSCILLOSCOPE, SpectrumType.LINE_ART -> {
-                val path = Path()
-                val spanW = fw * 0.86f
-                val left = (fw - spanW) * 0.5f
-                val midY = fh * 0.5f
-                val maxH = fh * 0.22f
-                val pts = 40
-                for (i in 0..pts) {
-                    val t = i.toFloat() / pts
-                    val env = sin(t * PI.toFloat())
-                    val b = bins[(t * (bins.size - 1)).toInt()]
-                    val x = left + t * spanW
-                    val y = midY - b * maxH * env * (if (i % 2 == 0) 1f else -0.6f)
-                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
-                gradPaint.style = Paint.Style.STROKE
-                gradPaint.strokeWidth = 6f
-                canvas.drawPath(path, gradPaint)
-            }
-            else -> {
-                val mirrored = layer.type == SpectrumType.MIRRORED_BARS || layer.type == SpectrumType.DOT_MATRIX
-                val count = layer.barCount.coerceIn(16, 64)
-                val spanW = fw * 0.82f
-                val left = (fw - spanW) * 0.5f
-                val slotW = spanW / count
-                val barW = (slotW * (1f - layer.barSpacing)).coerceAtLeast(3f)
-                val maxH = fh * (if (mirrored) 0.22f else 0.30f)
-                val baseY = if (mirrored) fh * 0.5f else fh * 0.72f
-                for (i in 0 until count) {
-                    val b = bins[(i * bins.size / count).coerceIn(0, bins.lastIndex)]
-                    val hBar = (b * maxH * (0.5f + layer.reactivity * 0.6f)).coerceAtLeast(barW)
-                    val x = left + i * slotW
-                    val top = baseY - hBar
-                    val bot = if (mirrored) baseY + hBar else baseY
-                    canvas.drawRoundRect(RectF(x, top, x + barW, bot), barW * 0.5f, barW * 0.5f, gradPaint)
-                }
+    private fun wrapTextToTwoLines(text: String, paint: Paint, maxWidth: Float): List<String> {
+        if (paint.measureText(text) <= maxWidth || !text.contains(' ')) return listOf(text)
+        val words = text.split(' ')
+        var bestSplit = words.size / 2
+        var bestDiff = Float.MAX_VALUE
+        for (i in 1 until words.size) {
+            val w1 = paint.measureText(words.subList(0, i).joinToString(" "))
+            val w2 = paint.measureText(words.subList(i, words.size).joinToString(" "))
+            val diff = abs(w1 - w2)
+            if (diff < bestDiff) {
+                bestDiff = diff
+                bestSplit = i
             }
         }
-        canvas.restore()
+        return listOf(
+            words.subList(0, bestSplit).joinToString(" "),
+            words.subList(bestSplit, words.size).joinToString(" "),
+        )
     }
 
     private suspend fun encodeVideoWithAudioMp4(
         project: SonoraProject,
+        ratio: AspectRatioPreset,
         width: Int,
         height: Int,
         config: ExportConfig,
+        timeline: SpectrumTimeline?,
         outputFile: File,
         onFrameProgress: (Float, Float, Float, Int) -> Unit,
     ) {
         val fps = config.fps.coerceIn(24, 30)
-        val totalSec = config.previewDurationSec.coerceIn(4, 24)
+        val maxTrackSec = (project.audio.durationMs / 1000L).toInt().coerceAtLeast(5)
+        val totalSec = config.previewDurationSec.coerceIn(5, maxTrackSec)
         val totalFrames = totalSec * fps
 
+        var encW = width
+        var encH = height
         val videoMime = config.codec.mimeType
-        val videoEncoder = createVideoByteBufferEncoder(videoMime, width, height, fps, config.bitrateMbps)
-            ?: createVideoByteBufferEncoder("video/avc", width, height, fps, config.bitrateMbps.coerceAtMost(8))
-            ?: error("No compatible H.264/HEVC encoder found on device")
+        var videoEncoder = createVideoByteBufferEncoder(videoMime, encW, encH, fps, config.bitrateMbps)
+            ?: createVideoByteBufferEncoder("video/avc", encW, encH, fps, config.bitrateMbps.coerceAtMost(10))
+        if (videoEncoder == null && min(encW, encH) > 720) {
+            // Safe hardware fallback to 720p preserving exact aspect ratio
+            val (fbW, fbH) = computeDimensions(ratio, 720)
+            encW = fbW
+            encH = fbH
+            videoEncoder = createVideoByteBufferEncoder("video/avc", encW, encH, fps, config.bitrateMbps.coerceAtMost(8))
+        }
+        val activeEncoder = videoEncoder ?: error("No compatible H.264/HEVC encoder found on device")
 
         val videoInfo = MediaCodec.BufferInfo()
         val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -641,36 +917,39 @@ class ExportRenderer(private val context: Context) {
             }
         }
 
-        val assets = loadLoadedAssets(project, width, height)
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val assets = loadLoadedAssets(project, encW, encH)
+        val bmp = Bitmap.createBitmap(encW, encH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val pixels = IntArray(width * height)
-        val yuvBuffer = ByteArray(width * height * 3 / 2)
+        val pixels = IntArray(encW * encH)
+        val yuvBuffer = ByteArray(encW * encH * 3 / 2)
+        val binsBuf = FloatArray(64)
+        val waveBuf = FloatArray(64)
         val startWall = System.currentTimeMillis()
         val pendingVideoSamples = mutableListOf<Pair<ByteBuffer, MediaCodec.BufferInfo>>()
 
         try {
-            val isSemiPlanar = isEncoderSemiPlanar(videoEncoder)
+            val isSemiPlanar = isEncoderSemiPlanar(activeEncoder)
             for (frame in 0 until totalFrames) {
                 coroutineContext.ensureActive()
                 val timeMs = (frame * 1000L) / fps
                 val timeSec = frame.toFloat() / fps.toFloat()
 
-                drawFullFrame(canvas, project, width, height, timeMs, timeSec, assets)
-                bmp.getPixels(pixels, 0, width, 0, 0, width, height)
-                rgbToYuv420(pixels, width, height, yuvBuffer, semiPlanar = isSemiPlanar)
+                val fft = sampleFftForFrame(timeline, timeMs, timeSec, binsBuf, waveBuf)
+                drawFullFrame(canvas, project, encW, encH, timeMs, timeSec, fft, assets)
+                bmp.getPixels(pixels, 0, encW, 0, 0, encW, encH)
+                rgbToYuv420(pixels, encW, encH, yuvBuffer, semiPlanar = isSemiPlanar)
 
-                val inIdx = videoEncoder.dequeueInputBuffer(15_000L)
+                val inIdx = activeEncoder.dequeueInputBuffer(15_000L)
                 if (inIdx >= 0) {
-                    val inBuf = videoEncoder.getInputBuffer(inIdx)
+                    val inBuf = activeEncoder.getInputBuffer(inIdx)
                     inBuf?.clear()
                     inBuf?.put(yuvBuffer, 0, min(yuvBuffer.size, inBuf.capacity()))
                     val ptsUs = frame * 1_000_000L / fps
-                    videoEncoder.queueInputBuffer(inIdx, 0, yuvBuffer.size, ptsUs, 0)
+                    activeEncoder.queueInputBuffer(inIdx, 0, yuvBuffer.size, ptsUs, 0)
                 }
 
                 drainVideoToMuxer(
-                    encoder = videoEncoder,
+                    encoder = activeEncoder,
                     bufferInfo = videoInfo,
                     endOfStream = false,
                     onFormatReady = { vf ->
@@ -709,12 +988,12 @@ class ExportRenderer(private val context: Context) {
             }
 
             // Signal EOS
-            val eosIn = videoEncoder.dequeueInputBuffer(15_000L)
+            val eosIn = activeEncoder.dequeueInputBuffer(15_000L)
             if (eosIn >= 0) {
-                videoEncoder.queueInputBuffer(eosIn, 0, 0, totalFrames * 1_000_000L / fps, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                activeEncoder.queueInputBuffer(eosIn, 0, 0, totalFrames * 1_000_000L / fps, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             }
             drainVideoToMuxer(
-                encoder = videoEncoder,
+                encoder = activeEncoder,
                 bufferInfo = videoInfo,
                 endOfStream = true,
                 onFormatReady = { vf ->
@@ -753,8 +1032,8 @@ class ExportRenderer(private val context: Context) {
             bmp.recycle()
             audioExtractor?.release()
             audioTempFile.delete()
-            runCatching { videoEncoder.stop() }
-            runCatching { videoEncoder.release() }
+            runCatching { activeEncoder.stop() }
+            runCatching { activeEncoder.release() }
             if (muxerStarted) runCatching { muxer.stop() }
             runCatching { muxer.release() }
         }
@@ -823,7 +1102,8 @@ class ExportRenderer(private val context: Context) {
         outputFile: File,
         onProgress: (Float) -> Unit,
     ) = withContext(Dispatchers.Default) {
-        val durationSec = (project.audio.durationMs / 1000L).toInt().coerceIn(config.previewDurationSec, 60)
+        val fullSec = (project.audio.durationMs / 1000L).toInt().coerceAtLeast(1)
+        val durationSec = config.previewDurationSec.coerceIn(1, fullSec)
         onProgress(0.2f)
         prepareAudioTrackFile(project, durationSec, outputFile)
         onProgress(1f)

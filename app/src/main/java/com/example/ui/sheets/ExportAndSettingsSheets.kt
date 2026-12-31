@@ -49,6 +49,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import com.example.data.StudioPreferences
 import com.example.model.AspectRatioPreset
 import com.example.model.ExportCodec
@@ -56,6 +58,7 @@ import com.example.model.ExportConfig
 import com.example.model.ExportFormat
 import com.example.model.ExportProgressState
 import com.example.model.ExportResolution
+import com.example.model.formatTimecode
 import com.example.ui.components.PrecisionSlider
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SelectablePill
@@ -77,14 +80,21 @@ fun ExportModalSheet(
     val isAudio = config.format == ExportFormat.AUDIO_M4A
     val isImage = config.format == ExportFormat.IMAGE_PNG || config.format == ExportFormat.IMAGE_JPG
 
+    val safeFullSec = durationSec.coerceAtLeast(5)
+    val effectiveClipSec = config.previewDurationSec.coerceIn(5, safeFullSec)
+
     val estText = when (config.format) {
         ExportFormat.VIDEO_MP4 -> {
-            val mb = (config.bitrateMbps * config.previewDurationSec / 8f * config.ratios.size.coerceAtLeast(1))
-            "~%.1f MB  ·  %ds Video + AAC Audio  ·  %d ratio(s)".format(mb, config.previewDurationSec, config.ratios.size)
+            val mb = (config.bitrateMbps * effectiveClipSec / 8f * config.ratios.size.coerceAtLeast(1))
+            "~%.1f MB  ·  %s Video + AAC Audio  ·  %d ratio(s)".format(
+                mb,
+                formatTimecode(effectiveClipSec * 1000L),
+                config.ratios.size,
+            )
         }
         ExportFormat.AUDIO_M4A -> {
-            val mb = (0.192f * durationSec.coerceIn(12, 60) / 8f)
-            "~%.1f MB  ·  AAC M4A Audio Only".format(mb)
+            val mb = (0.192f * safeFullSec / 8f)
+            "~%.1f MB  ·  %s AAC M4A Audio".format(mb, formatTimecode(safeFullSec * 1000L))
         }
         ExportFormat.IMAGE_PNG, ExportFormat.IMAGE_JPG -> {
             "Snapshot ${config.format.extension.uppercase()}  ·  %d ratio(s)  ·  Pictures/SonoraStudio".format(config.ratios.size)
@@ -197,15 +207,55 @@ fun ExportModalSheet(
                     }
                 }
 
-                PrecisionSlider(
-                    label = "Clip Duration",
-                    value = config.previewDurationSec.toFloat(),
-                    defaultValue = 12f,
-                    range = 4f..24f,
-                    unit = "s",
-                    decimals = 0,
-                    onValueChange = { onConfigChange(config.copy(previewDurationSec = it.toInt())) },
-                )
+                // Clip Length in MM:SS (defaulted to full track duration!)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Clip Length",
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            color = SonoraColors.TextSecondary,
+                        )
+                        Text(
+                            text = "${formatTimecode(effectiveClipSec * 1000L)} / ${formatTimecode(safeFullSec * 1000L)}",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = SonoraColors.AccentReactive,
+                        )
+                    }
+                    Slider(
+                        value = effectiveClipSec.toFloat(),
+                        onValueChange = { onConfigChange(config.copy(previewDurationSec = it.toInt().coerceIn(5, safeFullSec))) },
+                        valueRange = 5f..safeFullSec.toFloat(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = SonoraColors.AccentReactive,
+                            activeTrackColor = SonoraColors.AccentReactive,
+                            inactiveTrackColor = SonoraColors.BgElevatedHigh,
+                        ),
+                        modifier = Modifier.testTag("export_duration_slider"),
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val presets = buildList {
+                            if (safeFullSec >= 15) add("00:15" to 15)
+                            if (safeFullSec >= 30) add("00:30" to 30)
+                            if (safeFullSec >= 60) add("01:00" to 60)
+                            add("Full (${formatTimecode(safeFullSec * 1000L)})" to safeFullSec)
+                        }
+                        items(presets) { (lbl, sec) ->
+                            SelectablePill(
+                                label = lbl,
+                                selected = effectiveClipSec == sec,
+                                accent = if (sec == safeFullSec) SonoraColors.AccentReactive else SonoraColors.AccentPrimary,
+                                onClick = { onConfigChange(config.copy(previewDurationSec = sec)) },
+                            )
+                        }
+                    }
+                }
 
                 PrecisionSlider(
                     label = "Video Bitrate",
