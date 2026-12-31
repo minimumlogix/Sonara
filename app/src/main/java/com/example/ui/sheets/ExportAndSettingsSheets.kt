@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Shield
@@ -51,6 +53,7 @@ import com.example.data.StudioPreferences
 import com.example.model.AspectRatioPreset
 import com.example.model.ExportCodec
 import com.example.model.ExportConfig
+import com.example.model.ExportFormat
 import com.example.model.ExportProgressState
 import com.example.model.ExportResolution
 import com.example.ui.components.PrecisionSlider
@@ -70,8 +73,23 @@ fun ExportModalSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val estMb = ((config.bitrateMbps + config.audioBitrateKbps / 1000f) * config.previewDurationSec / 8f * config.ratios.size.coerceAtLeast(1))
-    val estSec = (config.previewDurationSec * (config.fps / 30f) * 0.45f * config.ratios.size.coerceAtLeast(1)).toInt().coerceAtLeast(4)
+    val isVideo = config.format == ExportFormat.VIDEO_MP4
+    val isAudio = config.format == ExportFormat.AUDIO_M4A
+    val isImage = config.format == ExportFormat.IMAGE_PNG || config.format == ExportFormat.IMAGE_JPG
+
+    val estText = when (config.format) {
+        ExportFormat.VIDEO_MP4 -> {
+            val mb = (config.bitrateMbps * config.previewDurationSec / 8f * config.ratios.size.coerceAtLeast(1))
+            "~%.1f MB  ·  %ds Video + AAC Audio  ·  %d ratio(s)".format(mb, config.previewDurationSec, config.ratios.size)
+        }
+        ExportFormat.AUDIO_M4A -> {
+            val mb = (0.192f * durationSec.coerceIn(12, 60) / 8f)
+            "~%.1f MB  ·  AAC M4A Audio Only".format(mb)
+        }
+        ExportFormat.IMAGE_PNG, ExportFormat.IMAGE_JPG -> {
+            "Snapshot ${config.format.extension.uppercase()}  ·  %d ratio(s)  ·  Pictures/SonoraStudio".format(config.ratios.size)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -82,6 +100,7 @@ fun ExportModalSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -93,14 +112,14 @@ fun ExportModalSheet(
             ) {
                 Column {
                     Text(
-                        text = "Export Video",
+                        text = "Export Studio Output",
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 18.sp,
                         color = SonoraColors.TextPrimary,
                     )
                     Text(
-                        text = "Hardware MediaCodec MP4 • 100% Offline",
+                        text = "Video (MP4 + Audio), Audio (M4A), or Snapshot (PNG/JPG)",
                         fontSize = 11.sp,
                         color = SonoraColors.TextMuted,
                     )
@@ -110,68 +129,94 @@ fun ExportModalSheet(
                 }
             }
 
-            SectionHeader(title = "Aspect Ratios (Batch Queue)")
+            SectionHeader(title = "Output Format")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(AspectRatioPreset.entries) { ratio ->
-                    val selected = ratio in config.ratios
+                items(ExportFormat.entries) { fmt ->
                     SelectablePill(
-                        label = "${ratio.label} ${ratio.platformHint}",
-                        selected = selected,
+                        label = fmt.label,
+                        selected = config.format == fmt,
                         accent = SonoraColors.AccentReactive,
-                        onClick = {
-                            val next = if (selected && config.ratios.size > 1) {
-                                config.ratios - ratio
-                            } else {
-                                config.ratios + ratio
-                            }
-                            onConfigChange(config.copy(ratios = next))
-                        },
+                        onClick = { onConfigChange(config.copy(format = fmt)) },
+                        testTag = "export_format_${fmt.extension}",
                     )
                 }
             }
 
-            SectionHeader(title = "Resolution")
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(ExportResolution.entries) { res ->
-                    SelectablePill(
-                        label = res.label,
-                        selected = config.resolution == res,
-                        onClick = { onConfigChange(config.copy(resolution = res)) },
-                    )
+            if (!isAudio) {
+                SectionHeader(title = "Aspect Ratios (Batch Queue)")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(AspectRatioPreset.entries) { ratio ->
+                        val selected = ratio in config.ratios
+                        SelectablePill(
+                            label = "${ratio.label} ${ratio.platformHint}",
+                            selected = selected,
+                            onClick = {
+                                val next = if (selected && config.ratios.size > 1) {
+                                    config.ratios - ratio
+                                } else {
+                                    config.ratios + ratio
+                                }
+                                onConfigChange(config.copy(ratios = next))
+                            },
+                        )
+                    }
+                }
+
+                SectionHeader(title = "Resolution")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ExportResolution.entries.take(3)) { res ->
+                        SelectablePill(
+                            label = res.label,
+                            selected = config.resolution == res,
+                            onClick = { onConfigChange(config.copy(resolution = res)) },
+                        )
+                    }
                 }
             }
 
-            SectionHeader(title = "Frame Rate & Codec")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(24, 30, 60).forEach { fps ->
-                    SelectablePill(
-                        label = "$fps FPS",
-                        selected = config.fps == fps,
-                        onClick = { onConfigChange(config.copy(fps = fps)) },
-                        modifier = Modifier.weight(1f),
-                    )
+            if (isVideo) {
+                SectionHeader(title = "Frame Rate & Codec")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(24, 30).forEach { fps ->
+                        SelectablePill(
+                            label = "$fps FPS",
+                            selected = config.fps == fps,
+                            onClick = { onConfigChange(config.copy(fps = fps)) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ExportCodec.entries.forEach { codec ->
-                    SelectablePill(
-                        label = codec.label,
-                        selected = config.codec == codec,
-                        onClick = { onConfigChange(config.copy(codec = codec)) },
-                        modifier = Modifier.weight(1f),
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExportCodec.entries.forEach { codec ->
+                        SelectablePill(
+                            label = codec.label,
+                            selected = config.codec == codec,
+                            onClick = { onConfigChange(config.copy(codec = codec)) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
-            }
 
-            PrecisionSlider(
-                label = "Video Bitrate",
-                value = config.bitrateMbps.toFloat(),
-                defaultValue = 16f,
-                range = 2f..60f,
-                unit = " Mbps",
-                decimals = 0,
-                onValueChange = { onConfigChange(config.copy(bitrateMbps = it.toInt())) },
-            )
+                PrecisionSlider(
+                    label = "Clip Duration",
+                    value = config.previewDurationSec.toFloat(),
+                    defaultValue = 12f,
+                    range = 4f..24f,
+                    unit = "s",
+                    decimals = 0,
+                    onValueChange = { onConfigChange(config.copy(previewDurationSec = it.toInt())) },
+                )
+
+                PrecisionSlider(
+                    label = "Video Bitrate",
+                    value = config.bitrateMbps.toFloat(),
+                    defaultValue = 10f,
+                    range = 2f..24f,
+                    unit = " Mbps",
+                    decimals = 0,
+                    onValueChange = { onConfigChange(config.copy(bitrateMbps = it.toInt())) },
+                )
+            }
 
             // Live Summary Pill
             Row(
@@ -185,29 +230,37 @@ fun ExportModalSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "~%.0f MB  ·  Est. %ds  ·  %d ratio(s)  ·  HW Encoded".format(estMb, estSec, config.ratios.size),
+                    text = estText,
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 11.sp,
                     color = SonoraColors.AccentReactive,
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("Keep Rendering in Background", fontSize = 13.sp, color = SonoraColors.TextPrimary)
-                    Text("Runs as a foreground service with live notification", fontSize = 10.sp, color = SonoraColors.TextMuted)
+            if (isVideo) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text("Keep Rendering in Background", fontSize = 13.sp, color = SonoraColors.TextPrimary)
+                        Text("Runs as a foreground service with live notification", fontSize = 10.sp, color = SonoraColors.TextMuted)
+                    }
+                    Switch(
+                        checked = config.runInBackground,
+                        onCheckedChange = { onConfigChange(config.copy(runInBackground = it)) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = SonoraColors.AccentPrimary),
+                    )
                 }
-                Switch(
-                    checked = config.runInBackground,
-                    onCheckedChange = { onConfigChange(config.copy(runInBackground = it)) },
-                    colors = SwitchDefaults.colors(checkedTrackColor = SonoraColors.AccentPrimary),
-                )
             }
 
+            val buttonLabel = when (config.format) {
+                ExportFormat.VIDEO_MP4 -> "Export MP4 (${config.resolution.label} · ${config.fps} FPS)"
+                ExportFormat.AUDIO_M4A -> "Export Audio Track (.m4a)"
+                ExportFormat.IMAGE_PNG -> "Save Snapshot (.png)"
+                ExportFormat.IMAGE_JPG -> "Save Snapshot (.jpg)"
+            }
             Button(
                 onClick = onStartExport,
                 colors = ButtonDefaults.buttonColors(containerColor = SonoraColors.AccentPrimary),
@@ -220,7 +273,7 @@ fun ExportModalSheet(
                 Icon(Icons.Rounded.RocketLaunch, null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Render MP4 (${config.resolution.label} · ${config.fps} FPS)",
+                    text = buttonLabel,
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
@@ -286,9 +339,9 @@ fun ExportProgressDialog(
 
                 Text(
                     text = when {
-                        state.isCompleted -> "Render Complete"
-                        state.isFailed -> "Render Failed"
-                        else -> "Encoding ${state.currentRatioLabel}…"
+                        state.isCompleted -> "Export Complete"
+                        state.isFailed -> "Export Failed"
+                        else -> "Exporting ${state.outputFormatLabel} (${state.currentRatioLabel})…"
                     },
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
@@ -298,16 +351,16 @@ fun ExportProgressDialog(
 
                 if (state.isCompleted && state.outputPath != null) {
                     Text(
-                        text = state.outputPath,
+                        text = "Saved to: ${state.outputPath}",
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.sp,
                         color = SonoraColors.AccentReactive,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
                 } else if (state.isFailed) {
                     Text(
-                        text = state.errorMessage ?: "Hardware encoder unavailable",
+                        text = state.errorMessage ?: "Encoder error occurred",
                         fontSize = 12.sp,
                         color = SonoraColors.StatusError,
                     )
@@ -407,7 +460,7 @@ fun SettingsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Auto-Save (10s)", fontSize = 13.sp, color = SonoraColors.TextPrimary)
+                    Text("Auto-Save", fontSize = 13.sp, color = SonoraColors.TextPrimary)
                     Switch(
                         checked = preferences.autoSaveEnabled,
                         onCheckedChange = onUpdateAutoSave,
@@ -417,7 +470,7 @@ fun SettingsDialog(
 
                 SectionHeader(title = "Default Export FPS")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(24, 30, 60).forEach { fps ->
+                    listOf(24, 30).forEach { fps ->
                         SelectablePill(
                             label = "$fps FPS",
                             selected = preferences.defaultFps == fps,

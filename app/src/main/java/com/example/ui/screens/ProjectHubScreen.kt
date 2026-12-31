@@ -574,10 +574,13 @@ private fun ProjectGridCard(
                 .aspectRatio(16f / 10f)
                 .background(SonoraColors.BgCanvas),
         ) {
-            if (bgRes != 0) {
-                val previewPainter = if (isInspection) painterResource(bgRes) else null
+            val bgModel: Any? = if (!project.media.backgroundHidden) {
+                project.media.customBackgroundUri ?: bgRes.takeIf { it != 0 }
+            } else null
+            if (bgModel != null) {
+                val previewPainter = if (isInspection && bgRes != 0) painterResource(bgRes) else null
                 AsyncImage(
-                    model = bgRes,
+                    model = bgModel,
                     contentDescription = project.name,
                     placeholder = previewPainter,
                     error = previewPainter,

@@ -12,7 +12,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,7 +91,9 @@ import com.example.model.ModulationBinding
 import com.example.model.SonoraProject
 import com.example.model.StudioTool
 import com.example.model.formatTimecode
+import com.example.ui.canvas.CanvasSelection
 import com.example.ui.canvas.LiveStudioCanvas
+import com.example.model.TurntableStyle
 import com.example.ui.components.ModulationBindingDialog
 import com.example.ui.sheets.AudioToolSheet
 import com.example.ui.sheets.FxToolSheet
@@ -106,6 +111,7 @@ fun StudioEditorScreen(
     project: SonoraProject,
     fft: FftSnapshot,
     isPlaying: Boolean,
+    loopEnabled: Boolean,
     positionMs: Long,
     timeSec: Float,
     canUndo: Boolean,
@@ -116,6 +122,7 @@ fun StudioEditorScreen(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onTogglePlay: () -> Unit,
+    onToggleLoop: () -> Unit,
     onSeek: (Long) -> Unit,
     onOpenExport: () -> Unit,
     onPickBackgroundPhoto: () -> Unit,
@@ -128,17 +135,45 @@ fun StudioEditorScreen(
 ) {
     var activeTool by remember { mutableStateOf<StudioTool?>(null) }
     var activeLayerIndex by remember { mutableIntStateOf(0) }
+    var selectedElement by remember { mutableStateOf<CanvasSelection>(CanvasSelection.None) }
     var timelineExpanded by remember { mutableStateOf(false) }
     var showGrid by remember { mutableStateOf(false) }
     var showSafeZones by remember { mutableStateOf(false) }
     var fullscreenPreview by remember { mutableStateOf(false) }
-    var loopEnabled by remember { mutableStateOf(true) }
     var showRatioMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var modDialogTarget by remember { mutableStateOf<ModTarget?>(null) }
 
-    BackHandler(enabled = activeTool != null || fullscreenPreview) {
-        if (fullscreenPreview) fullscreenPreview = false else activeTool = null
+    fun handleRemoveElement(selection: CanvasSelection) {
+        when (selection) {
+            CanvasSelection.Background ->
+                onUpdateProject(project.copy(media = project.media.copy(backgroundHidden = true)))
+            CanvasSelection.Cover -> {
+                if (project.widgets.turntableStyle != TurntableStyle.NONE) {
+                    onUpdateProject(project.copy(widgets = project.widgets.copy(turntableStyle = TurntableStyle.NONE)))
+                } else {
+                    onUpdateProject(project.copy(media = project.media.copy(showCoverFrame = false)))
+                }
+            }
+            CanvasSelection.TrackCard ->
+                onUpdateProject(project.copy(widgets = project.widgets.copy(showTrackCard = false)))
+            CanvasSelection.Lyrics ->
+                onUpdateProject(project.copy(lyrics = project.lyrics.copy(enabled = false)))
+            is CanvasSelection.Spectrum -> {
+                val remaining = project.spectrumLayers.filterNot { it.id == selection.layerId }
+                onUpdateProject(project.copy(spectrumLayers = remaining))
+                activeLayerIndex = activeLayerIndex.coerceIn(0, (remaining.size - 1).coerceAtLeast(0))
+            }
+            CanvasSelection.None -> Unit
+        }
+    }
+
+    BackHandler(enabled = selectedElement != CanvasSelection.None || activeTool != null || fullscreenPreview) {
+        when {
+            fullscreenPreview -> fullscreenPreview = false
+            selectedElement != CanvasSelection.None -> selectedElement = CanvasSelection.None
+            else -> activeTool = null
+        }
     }
 
     Column(
@@ -278,9 +313,16 @@ fun StudioEditorScreen(
                 showSafeZones = showSafeZones,
                 interactive = true,
                 hapticsEnabled = hapticsEnabled,
-                onDragCover = { nx, ny ->
-                    onUpdateProject(project.copy(media = project.media.copy(coverOffsetX = nx, coverOffsetY = ny)))
+                selectedElement = selectedElement,
+                onSelectElement = { sel ->
+                    selectedElement = sel
+                    if (sel is CanvasSelection.Spectrum) {
+                        val idx = project.spectrumLayers.indexOfFirst { it.id == sel.layerId }
+                        if (idx >= 0) activeLayerIndex = idx
+                    }
                 },
+                onUpdateProject = onUpdateProject,
+                onRemoveElement = ::handleRemoveElement,
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -385,7 +427,7 @@ fun StudioEditorScreen(
                             inactiveTrackColor = SonoraColors.BgElevatedHigh,
                         ),
                     )
-                    IconButton(onClick = { loopEnabled = !loopEnabled }) {
+                    IconButton(onClick = onToggleLoop) {
                         Icon(
                             Icons.Rounded.Repeat,
                             "Toggle loop",
@@ -656,9 +698,25 @@ private fun MultiTrackTimelinePanel(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Lane 1: Audio Waveform + Beat Markers
+        // Lane 1: Audio Waveform + Beat Markers (Scrubbable!)
         TimelineLane(label = "AUDIO") {
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(dur) {
+                        detectTapGestures { offset ->
+                            val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            onSeek((frac * dur).toLong())
+                        }
+                    }
+                    .pointerInput(dur) {
+                        detectHorizontalDragGestures { change, _ ->
+                            change.consume()
+                            val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            onSeek((frac * dur).toLong())
+                        }
+                    },
+            ) {
                 val peaks = project.audio.waveformPeaks
                 val step = size.width / peaks.size.coerceAtLeast(1)
                 val midY = size.height * 0.5f
@@ -672,7 +730,6 @@ private fun MultiTrackTimelinePanel(
                         strokeWidth = (step * 0.55f).coerceAtLeast(2f),
                     )
                 }
-                // Beat markers
                 project.audio.beatMarkersMs.take(40).forEach { bMs ->
                     val bx = (bMs.toFloat() / dur).coerceIn(0f, 1f) * size.width
                     drawCircle(SonoraColors.StatusWarning.copy(alpha = 0.7f), 2f, Offset(bx, 4f))

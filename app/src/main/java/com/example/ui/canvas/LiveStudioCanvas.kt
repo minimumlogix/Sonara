@@ -3,7 +3,9 @@ package com.example.ui.canvas
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,11 +22,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CenterFocusWeak
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,14 +55,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -82,6 +94,15 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
+sealed class CanvasSelection {
+    data object None : CanvasSelection()
+    data object Background : CanvasSelection()
+    data object Cover : CanvasSelection()
+    data object TrackCard : CanvasSelection()
+    data object Lyrics : CanvasSelection()
+    data class Spectrum(val layerId: String) : CanvasSelection()
+}
+
 private data class ParticleSeed(
     val x: Float,
     val y: Float,
@@ -101,10 +122,21 @@ fun LiveStudioCanvas(
     showSafeZones: Boolean = false,
     interactive: Boolean = false,
     hapticsEnabled: Boolean = true,
-    onDragCover: ((Float, Float) -> Unit)? = null,
+    selectedElement: CanvasSelection = CanvasSelection.None,
+    onSelectElement: (CanvasSelection) -> Unit = {},
+    onUpdateProject: ((SonoraProject) -> Unit)? = null,
+    onRemoveElement: ((CanvasSelection) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val latestProject by rememberUpdatedState(project)
+    val latestOnUpdate by rememberUpdatedState(onUpdateProject)
+    val latestHaptics by rememberUpdatedState(hapticsEnabled)
+
+    var canvasPx by remember { mutableStateOf(IntSize(1, 1)) }
+    var snapCenterX by remember { mutableStateOf(false) }
+    var snapCenterY by remember { mutableStateOf(false) }
+
     val particles = remember {
         val rng = Random(42)
         List(72) {
@@ -119,7 +151,22 @@ fun LiveStudioCanvas(
         }
     }
 
-    // Evaluate Modulation Matrix bindings
+    fun snapOffset(raw: Float, axisX: Boolean): Float {
+        val snapped = if (abs(raw) < 0.025f) 0f else raw.coerceIn(-0.46f, 0.46f)
+        if (axisX) {
+            if (latestHaptics && snapped == 0f && !snapCenterX) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            snapCenterX = snapped == 0f
+        } else {
+            if (latestHaptics && snapped == 0f && !snapCenterY) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            snapCenterY = snapped == 0f
+        }
+        return snapped
+    }
+
     fun modValue(target: ModTarget): Float = project.modulations
         .filter { it.target == target }
         .sumOf { (fft.energyFor(it.band) * it.amount).toDouble() }
@@ -134,11 +181,11 @@ fun LiveStudioCanvas(
     val specModScale = modValue(ModTarget.SPECTRUM_SCALE) * 0.22f
     val albumPulse = 1f + modValue(ModTarget.ALBUM_PULSE) * 0.08f + fft.bass * 0.04f
 
-    var snapCenterX by remember { mutableStateOf(false) }
-    var snapCenterY by remember { mutableStateOf(false) }
     val bgRes = AssetMapper.drawableResFor(project.media.backgroundAssetId)
     val coverRes = AssetMapper.drawableResFor(project.media.coverAssetId)
-    val bgModel: Any? = project.media.customBackgroundUri ?: bgRes.takeIf { it != 0 }
+    val bgModel: Any? = if (!project.media.backgroundHidden) {
+        project.media.customBackgroundUri ?: bgRes.takeIf { it != 0 }
+    } else null
     val coverModel: Any? = project.media.customCoverUri ?: coverRes.takeIf { it != 0 }
     val isInspection = LocalInspectionMode.current
 
@@ -146,19 +193,40 @@ fun LiveStudioCanvas(
         modifier = modifier,
         contentAlignment = Alignment.Center,
     ) {
+        val outerMin = minOf(maxWidth.value, maxHeight.value).coerceAtLeast(120f)
         val ratio = project.aspectRatio.widthRatio / project.aspectRatio.heightRatio
         Box(
             modifier = Modifier
                 .aspectRatio(ratio, matchHeightConstraintsFirst = maxWidth / maxHeight > ratio)
+                .onSizeChanged { canvasPx = it }
                 .clip(RoundedCornerShape(12.dp))
                 .background(SonoraColors.BgCanvas)
-                .border(1.dp, SonoraColors.BorderHairline, RoundedCornerShape(12.dp))
+                .border(
+                    width = if (selectedElement == CanvasSelection.Background) 1.5.dp else 1.dp,
+                    color = if (selectedElement == CanvasSelection.Background) SonoraColors.AccentReactive else SonoraColors.BorderHairline,
+                    shape = RoundedCornerShape(12.dp),
+                )
                 .graphicsLayer {
                     translationX = shakeX
                     translationY = shakeY
-                },
+                }
+                .then(
+                    if (interactive) {
+                        Modifier.pointerInput(Unit) {
+                            detectTapGestures {
+                                // Toggle background selection when tapping open area
+                                val next = if (selectedElement == CanvasSelection.Background || project.media.backgroundHidden) {
+                                    CanvasSelection.None
+                                } else {
+                                    CanvasSelection.Background
+                                }
+                                onSelectElement(next)
+                            }
+                        }
+                    } else Modifier,
+                ),
         ) {
-            // 1. Background Layer (Smart Blur + Ken Burns + Beat Zoom)
+            // 1. Background Layer
             if (bgModel != null) {
                 val previewPainter = if (isInspection && bgRes != 0) painterResource(bgRes) else null
                 AsyncImage(
@@ -184,17 +252,17 @@ fun LiveStudioCanvas(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
-                            Brush.radialGradient(
-                                listOf(Color(0xFF1B1930), SonoraColors.BgCanvas),
-                            ),
+                            if (project.media.backgroundHidden) {
+                                Brush.linearGradient(listOf(Color(0xFF0A0B0E), Color(0xFF090A0C)))
+                            } else {
+                                Brush.radialGradient(listOf(Color(0xFF1B1930), SonoraColors.BgCanvas))
+                            },
                         ),
                 )
             }
 
             // Dim & Color Grade LUT Overlay
-            val lutColor = if (project.fx.lutPreset != LutPreset.NONE) {
-                Color(project.fx.lutPreset.tintHex)
-            } else Color.Transparent
+            val lutColor = if (project.fx.lutPreset != LutPreset.NONE) Color(project.fx.lutPreset.tintHex) else Color.Transparent
             val tempColor = when {
                 project.fx.temperature > 0.05f -> Color(0xFFFFA94D).copy(alpha = project.fx.temperature * 0.16f)
                 project.fx.temperature < -0.05f -> Color(0xFF4DABF7).copy(alpha = -project.fx.temperature * 0.16f)
@@ -208,7 +276,7 @@ fun LiveStudioCanvas(
                     .background(tempColor),
             )
 
-            // Chromatic shimmer & Ambient center glow
+            // Ambient Center Glow
             if (project.media.ambientGlowEnabled) {
                 val firstLayer = project.spectrumLayers.firstOrNull()
                 val glowA = firstLayer?.let { Color(it.startColorHex) } ?: SonoraColors.AccentPrimary
@@ -249,6 +317,55 @@ fun LiveStudioCanvas(
                 }
             }
 
+            // Interactive hit-boxes for each visible Spectrum Layer
+            if (interactive) {
+                project.spectrumLayers.filter { it.visible && !it.locked }.forEach { layer ->
+                    val isSel = selectedElement is CanvasSelection.Spectrum && selectedElement.layerId == layer.id
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .offset {
+                                IntOffset(
+                                    (layer.offsetX * canvasPx.width).roundToInt(),
+                                    (layer.offsetY * canvasPx.height).roundToInt(),
+                                )
+                            }
+                            .size((outerMin * 0.44f * layer.scale.coerceIn(0.6f, 1.4f)).dp)
+                            .then(
+                                if (isSel) {
+                                    Modifier.border(1.2.dp, SonoraColors.AccentReactive, RoundedCornerShape(10.dp))
+                                } else Modifier,
+                            )
+                            .pointerInput(layer.id) {
+                                detectTapGestures {
+                                    onSelectElement(CanvasSelection.Spectrum(layer.id))
+                                }
+                            }
+                            .pointerInput(layer.id) {
+                                detectDragGestures(
+                                    onDragStart = { onSelectElement(CanvasSelection.Spectrum(layer.id)) },
+                                    onDragEnd = { snapCenterX = false; snapCenterY = false },
+                                    onDragCancel = { snapCenterX = false; snapCenterY = false },
+                                ) { change, drag ->
+                                    change.consume()
+                                    val p = latestProject
+                                    val wPx = canvasPx.width.coerceAtLeast(1).toFloat()
+                                    val hPx = canvasPx.height.coerceAtLeast(1).toFloat()
+                                    val updated = p.spectrumLayers.map {
+                                        if (it.id == layer.id) {
+                                            it.copy(
+                                                offsetX = snapOffset(it.offsetX + drag.x / wPx, axisX = true),
+                                                offsetY = snapOffset(it.offsetY + drag.y / hPx, axisX = false),
+                                            )
+                                        } else it
+                                    }
+                                    latestOnUpdate?.invoke(p.copy(spectrumLayers = updated))
+                                }
+                            },
+                    )
+                }
+            }
+
             // 3. GPU-style Atmosphere Particle System
             if (project.fx.particleType != ParticleType.NONE && project.fx.particleDensity > 0.02f) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -264,9 +381,9 @@ fun LiveStudioCanvas(
                 }
             }
 
-            // 4. Optional Vinyl Turntable / Cassette Widget OR Rounded Album Cover Art
-            val canvasShort = minOf(this@BoxWithConstraints.maxWidth.value, this@BoxWithConstraints.maxHeight.value).coerceAtLeast(120f)
-            val coverSizeDp = (canvasShort * 0.30f * project.media.coverScale).dp
+            // 4. Vinyl Turntable / Cassette Widget OR Rounded Album Cover Art (All Movable & Removable!)
+            val coverSizeDp = (outerMin * 0.30f * project.media.coverScale).dp
+            val isCoverSelected = selectedElement == CanvasSelection.Cover
 
             if (project.widgets.turntableStyle == TurntableStyle.VINYL) {
                 VinylTurntableWidget(
@@ -275,12 +392,46 @@ fun LiveStudioCanvas(
                     timeSec = timeSec,
                     isInspection = isInspection,
                     modifier = Modifier
-                        .size(coverSizeDp * 1.18f)
                         .align(Alignment.Center)
+                        .offset {
+                            IntOffset(
+                                (project.widgets.turntableOffsetX * canvasPx.width).roundToInt(),
+                                (project.widgets.turntableOffsetY * canvasPx.height).roundToInt(),
+                            )
+                        }
+                        .size(coverSizeDp * 1.18f)
                         .graphicsLayer {
                             scaleX = albumPulse
                             scaleY = albumPulse
-                        },
+                        }
+                        .then(
+                            if (isCoverSelected) Modifier.border(1.5.dp, SonoraColors.AccentReactive, CircleShape) else Modifier,
+                        )
+                        .then(
+                            if (interactive) {
+                                Modifier
+                                    .pointerInput("vinyl_tap") { detectTapGestures { onSelectElement(CanvasSelection.Cover) } }
+                                    .pointerInput("vinyl_drag") {
+                                        detectDragGestures(
+                                            onDragStart = { onSelectElement(CanvasSelection.Cover) },
+                                            onDragEnd = { snapCenterX = false; snapCenterY = false },
+                                        ) { change, drag ->
+                                            change.consume()
+                                            val p = latestProject
+                                            val wPx = canvasPx.width.coerceAtLeast(1).toFloat()
+                                            val hPx = canvasPx.height.coerceAtLeast(1).toFloat()
+                                            latestOnUpdate?.invoke(
+                                                p.copy(
+                                                    widgets = p.widgets.copy(
+                                                        turntableOffsetX = snapOffset(p.widgets.turntableOffsetX + drag.x / wPx, true),
+                                                        turntableOffsetY = snapOffset(p.widgets.turntableOffsetY + drag.y / hPx, false),
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                    }
+                            } else Modifier,
+                        ),
                 )
             } else if (project.widgets.turntableStyle == TurntableStyle.CASSETTE) {
                 CassetteReelWidget(
@@ -288,84 +439,157 @@ fun LiveStudioCanvas(
                     timeSec = timeSec,
                     modifier = Modifier
                         .align(Alignment.Center)
+                        .offset {
+                            IntOffset(
+                                (project.widgets.turntableOffsetX * canvasPx.width).roundToInt(),
+                                (project.widgets.turntableOffsetY * canvasPx.height).roundToInt(),
+                            )
+                        }
                         .graphicsLayer {
                             scaleX = albumPulse
                             scaleY = albumPulse
-                        },
+                        }
+                        .then(
+                            if (isCoverSelected) Modifier.border(1.5.dp, SonoraColors.AccentReactive, RoundedCornerShape(10.dp)) else Modifier,
+                        )
+                        .then(
+                            if (interactive) {
+                                Modifier
+                                    .pointerInput("cass_tap") { detectTapGestures { onSelectElement(CanvasSelection.Cover) } }
+                                    .pointerInput("cass_drag") {
+                                        detectDragGestures(
+                                            onDragStart = { onSelectElement(CanvasSelection.Cover) },
+                                            onDragEnd = { snapCenterX = false; snapCenterY = false },
+                                        ) { change, drag ->
+                                            change.consume()
+                                            val p = latestProject
+                                            val wPx = canvasPx.width.coerceAtLeast(1).toFloat()
+                                            val hPx = canvasPx.height.coerceAtLeast(1).toFloat()
+                                            latestOnUpdate?.invoke(
+                                                p.copy(
+                                                    widgets = p.widgets.copy(
+                                                        turntableOffsetX = snapOffset(p.widgets.turntableOffsetX + drag.x / wPx, true),
+                                                        turntableOffsetY = snapOffset(p.widgets.turntableOffsetY + drag.y / hPx, false),
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                    }
+                            } else Modifier,
+                        ),
                 )
             } else if (project.media.showCoverFrame && coverModel != null) {
                 val previewPainter = if (isInspection && coverRes != 0) painterResource(coverRes) else null
-                val coverModifier = Modifier
-                    .align(Alignment.Center)
-                    .offset {
-                        IntOffset(
-                            (project.media.coverOffsetX * 320f).roundToInt(),
-                            (project.media.coverOffsetY * 320f).roundToInt(),
-                        )
-                    }
-                    .then(
-                        if (interactive && onDragCover != null) {
-                            Modifier.pointerInput(Unit) {
-                                detectDragGestures(
-                                    onDragEnd = {
-                                        snapCenterX = false
-                                        snapCenterY = false
-                                    },
-                                    onDragCancel = {
-                                        snapCenterX = false
-                                        snapCenterY = false
-                                    },
-                                ) { change, dragAmount ->
-                                    change.consume()
-                                    val nx = (project.media.coverOffsetX + dragAmount.x / 320f).coerceIn(-0.45f, 0.45f)
-                                    val ny = (project.media.coverOffsetY + dragAmount.y / 320f).coerceIn(-0.45f, 0.45f)
-                                    val snappedX = if (abs(nx) < 0.03f) 0f else nx
-                                    val snappedY = if (abs(ny) < 0.03f) 0f else ny
-                                    if (hapticsEnabled && ((snappedX == 0f && !snapCenterX) || (snappedY == 0f && !snapCenterY))) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                    snapCenterX = snappedX == 0f
-                                    snapCenterY = snappedY == 0f
-                                    onDragCover(snappedX, snappedY)
-                                }
-                            }
-                        } else Modifier,
-                    )
-                    .size(coverSizeDp)
-                    .graphicsLayer {
-                        scaleX = albumPulse
-                        scaleY = albumPulse
-                        alpha = project.media.coverOpacity
-                    }
-                    .clip(RoundedCornerShape(project.media.coverCornerRadius.dp))
-                    .border(
-                        width = 1.dp,
-                        color = Color.White.copy(alpha = 0.22f),
-                        shape = RoundedCornerShape(project.media.coverCornerRadius.dp),
-                    )
+                val shape = RoundedCornerShape(project.media.coverCornerRadius.dp)
                 AsyncImage(
                     model = coverModel,
                     contentDescription = "Album artwork frame",
                     placeholder = previewPainter,
                     error = previewPainter,
                     contentScale = ContentScale.Crop,
-                    modifier = coverModifier,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .offset {
+                            IntOffset(
+                                (project.media.coverOffsetX * canvasPx.width).roundToInt(),
+                                (project.media.coverOffsetY * canvasPx.height).roundToInt(),
+                            )
+                        }
+                        .size(coverSizeDp)
+                        .graphicsLayer {
+                            scaleX = albumPulse
+                            scaleY = albumPulse
+                            alpha = project.media.coverOpacity
+                        }
+                        .clip(shape)
+                        .border(
+                            width = if (isCoverSelected) 1.8.dp else 1.dp,
+                            color = if (isCoverSelected) SonoraColors.AccentReactive else Color.White.copy(alpha = 0.22f),
+                            shape = shape,
+                        )
+                        .then(
+                            if (interactive) {
+                                Modifier
+                                    .pointerInput("cover_tap") { detectTapGestures { onSelectElement(CanvasSelection.Cover) } }
+                                    .pointerInput("cover_drag") {
+                                        detectDragGestures(
+                                            onDragStart = { onSelectElement(CanvasSelection.Cover) },
+                                            onDragEnd = { snapCenterX = false; snapCenterY = false },
+                                        ) { change, drag ->
+                                            change.consume()
+                                            val p = latestProject
+                                            val wPx = canvasPx.width.coerceAtLeast(1).toFloat()
+                                            val hPx = canvasPx.height.coerceAtLeast(1).toFloat()
+                                            latestOnUpdate?.invoke(
+                                                p.copy(
+                                                    media = p.media.copy(
+                                                        coverOffsetX = snapOffset(p.media.coverOffsetX + drag.x / wPx, true),
+                                                        coverOffsetY = snapOffset(p.media.coverOffsetY + drag.y / hPx, false),
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                    }
+                            } else Modifier,
+                        ),
                 )
             }
 
-            // 5. Track Info Card Widget
+            // 5. Track Info Card Widget (Now Movable & Removable!)
             if (project.widgets.showTrackCard) {
+                val isTrackSel = selectedElement == CanvasSelection.TrackCard
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 18.dp, start = 16.dp, end = 16.dp),
+                        .align(Alignment.Center)
+                        .offset {
+                            IntOffset(
+                                (project.widgets.trackCardOffsetX * canvasPx.width).roundToInt(),
+                                (project.widgets.trackCardOffsetY * canvasPx.height).roundToInt(),
+                            )
+                        }
+                        .then(
+                            if (isTrackSel) {
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(1.2.dp, SonoraColors.AccentReactive, RoundedCornerShape(8.dp))
+                                    .background(Color.Black.copy(alpha = 0.35f))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            } else {
+                                Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            },
+                        )
+                        .then(
+                            if (interactive) {
+                                Modifier
+                                    .pointerInput("track_tap") { detectTapGestures { onSelectElement(CanvasSelection.TrackCard) } }
+                                    .pointerInput("track_drag") {
+                                        detectDragGestures(
+                                            onDragStart = { onSelectElement(CanvasSelection.TrackCard) },
+                                            onDragEnd = { snapCenterX = false; snapCenterY = false },
+                                        ) { change, drag ->
+                                            change.consume()
+                                            val p = latestProject
+                                            val wPx = canvasPx.width.coerceAtLeast(1).toFloat()
+                                            val hPx = canvasPx.height.coerceAtLeast(1).toFloat()
+                                            latestOnUpdate?.invoke(
+                                                p.copy(
+                                                    widgets = p.widgets.copy(
+                                                        trackCardOffsetX = snapOffset(p.widgets.trackCardOffsetX + drag.x / wPx, true),
+                                                        trackCardOffsetY = snapOffset(p.widgets.trackCardOffsetY + drag.y / hPx, false),
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                    }
+                            } else Modifier,
+                        ),
                 ) {
                     Text(
                         text = project.widgets.trackTitle.uppercase(),
                         fontFamily = SpaceGroteskFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = if (project.aspectRatio == AspectRatioPreset.RATIO_9_16) 16.sp else 13.sp,
+                        fontSize = if (project.aspectRatio == AspectRatioPreset.RATIO_9_16) 15.sp else 13.sp,
                         letterSpacing = 2.sp,
                         color = SonoraColors.TextPrimary,
                         maxLines = 1,
@@ -383,14 +607,53 @@ fun LiveStudioCanvas(
                 }
             }
 
-            // 6. Synced Lyrics Overlay
+            // 6. Synced Lyrics Overlay (Now Movable & Removable!)
             if (project.lyrics.enabled && project.lyrics.lines.isNotEmpty()) {
+                val isLyricSel = selectedElement == CanvasSelection.Lyrics
                 SyncedLyricOverlay(
                     project = project,
                     positionMs = positionMs,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 36.dp, start = 20.dp, end = 20.dp),
+                        .align(Alignment.Center)
+                        .offset {
+                            IntOffset(
+                                (project.lyrics.offsetX * canvasPx.width).roundToInt(),
+                                (project.lyrics.offsetY * canvasPx.height).roundToInt(),
+                            )
+                        }
+                        .padding(horizontal = 16.dp)
+                        .then(
+                            if (isLyricSel) {
+                                Modifier
+                                    .border(1.2.dp, SonoraColors.AccentReactive, RoundedCornerShape(8.dp))
+                                    .padding(4.dp)
+                            } else Modifier,
+                        )
+                        .then(
+                            if (interactive) {
+                                Modifier
+                                    .pointerInput("lyric_tap") { detectTapGestures { onSelectElement(CanvasSelection.Lyrics) } }
+                                    .pointerInput("lyric_drag") {
+                                        detectDragGestures(
+                                            onDragStart = { onSelectElement(CanvasSelection.Lyrics) },
+                                            onDragEnd = { snapCenterX = false; snapCenterY = false },
+                                        ) { change, drag ->
+                                            change.consume()
+                                            val p = latestProject
+                                            val wPx = canvasPx.width.coerceAtLeast(1).toFloat()
+                                            val hPx = canvasPx.height.coerceAtLeast(1).toFloat()
+                                            latestOnUpdate?.invoke(
+                                                p.copy(
+                                                    lyrics = p.lyrics.copy(
+                                                        offsetX = snapOffset(p.lyrics.offsetX + drag.x / wPx, true),
+                                                        offsetY = snapOffset(p.lyrics.offsetY + drag.y / hPx, false),
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                    }
+                            } else Modifier,
+                        ),
                 )
             }
 
@@ -477,7 +740,7 @@ fun LiveStudioCanvas(
                 }
             }
 
-            // 8. Optics FX Overlay: Vignette, VHS Scanlines, Film Grain, Chromatic Edge
+            // 8. Optics FX Overlay + Snap Guides + Safe Zones
             Canvas(modifier = Modifier.fillMaxSize()) {
                 if (project.fx.vignette > 0.02f) {
                     drawRect(
@@ -498,35 +761,20 @@ fun LiveStudioCanvas(
                 }
                 if (project.fx.filmGrain > 0.03f) {
                     val dots = (project.fx.filmGrain * 180).toInt()
-                    val frameSeed = (timeSec * 12f).toInt()
-                    val rng = Random(frameSeed)
+                    val rng = Random((timeSec * 12f).toInt())
                     for (i in 0 until dots) {
-                        val px = rng.nextFloat() * size.width
-                        val py = rng.nextFloat() * size.height
                         drawCircle(
                             color = Color.White.copy(alpha = project.fx.filmGrain * 0.14f),
                             radius = 1.1f,
-                            center = Offset(px, py),
+                            center = Offset(rng.nextFloat() * size.width, rng.nextFloat() * size.height),
                         )
                     }
                 }
                 if (project.fx.chromaticAberration > 0.08f) {
                     val off = project.fx.chromaticAberration * 5f * (0.4f + fft.beatPulse * 0.8f)
-                    drawRect(
-                        color = Color(0xFFFF4D6A).copy(alpha = 0.06f * project.fx.chromaticAberration),
-                        topLeft = Offset(-off, 0f),
-                        size = size,
-                        style = Stroke(width = 4f),
-                    )
-                    drawRect(
-                        color = Color(0xFF00E5C3).copy(alpha = 0.06f * project.fx.chromaticAberration),
-                        topLeft = Offset(off, 0f),
-                        size = size,
-                        style = Stroke(width = 4f),
-                    )
+                    drawRect(Color(0xFFFF4D6A).copy(alpha = 0.06f * project.fx.chromaticAberration), Offset(-off, 0f), size, style = Stroke(4f))
+                    drawRect(Color(0xFF00E5C3).copy(alpha = 0.06f * project.fx.chromaticAberration), Offset(off, 0f), size, style = Stroke(4f))
                 }
-
-                // Rule of Thirds Grid & Center Snap Guides
                 if (showGrid) {
                     val guideColor = Color.White.copy(alpha = 0.18f)
                     drawLine(guideColor, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), 1f)
@@ -540,28 +788,118 @@ fun LiveStudioCanvas(
                 if (snapCenterY) {
                     drawLine(SonoraColors.AccentReactive, Offset(0f, center.y), Offset(size.width, center.y), 2f)
                 }
-
-                // Safe-Zone Overlay for YouTube / Reels / TikTok
                 if (showSafeZones) {
                     val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
                     val safeColor = SonoraColors.StatusWarning.copy(alpha = 0.72f)
                     if (project.aspectRatio == AspectRatioPreset.RATIO_9_16) {
-                        // Top & bottom & right action column dead zones
                         drawRect(safeColor.copy(alpha = 0.12f), Offset.Zero, Size(size.width, size.height * 0.12f))
                         drawRect(safeColor.copy(alpha = 0.12f), Offset(0f, size.height * 0.78f), Size(size.width, size.height * 0.22f))
                         drawRect(safeColor.copy(alpha = 0.12f), Offset(size.width * 0.82f, size.height * 0.42f), Size(size.width * 0.18f, size.height * 0.36f))
-                        drawRect(
-                            safeColor,
-                            Offset(size.width * 0.06f, size.height * 0.12f),
-                            Size(size.width * 0.76f, size.height * 0.66f),
-                            style = Stroke(width = 1.5f, pathEffect = dash),
-                        )
+                        drawRect(safeColor, Offset(size.width * 0.06f, size.height * 0.12f), Size(size.width * 0.76f, size.height * 0.66f), style = Stroke(1.5f, pathEffect = dash))
                     } else {
-                        drawRect(
-                            safeColor,
-                            Offset(size.width * 0.08f, size.height * 0.08f),
-                            Size(size.width * 0.84f, size.height * 0.84f),
-                            style = Stroke(width = 1.5f, pathEffect = dash),
+                        drawRect(safeColor, Offset(size.width * 0.08f, size.height * 0.08f), Size(size.width * 0.84f, size.height * 0.84f), style = Stroke(1.5f, pathEffect = dash))
+                    }
+                }
+            }
+
+            // 9. Minimal Selection Transform HUD Bar (Drag label + Center Reset + X Remove button!)
+            if (interactive && selectedElement != CanvasSelection.None) {
+                val label = when (selectedElement) {
+                    CanvasSelection.Background -> "Background"
+                    CanvasSelection.Cover -> when (project.widgets.turntableStyle) {
+                        TurntableStyle.VINYL -> "Vinyl Disc"
+                        TurntableStyle.CASSETTE -> "Cassette"
+                        else -> "Cover Art"
+                    }
+                    CanvasSelection.TrackCard -> "Track Card"
+                    CanvasSelection.Lyrics -> "Lyrics"
+                    is CanvasSelection.Spectrum ->
+                        project.spectrumLayers.firstOrNull { it.id == selectedElement.layerId }?.type?.label ?: "Spectrum"
+                    CanvasSelection.None -> ""
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 28.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xE0121418))
+                        .border(1.dp, SonoraColors.AccentReactive, CircleShape)
+                        .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+                        .testTag("transform_hud_bar"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenWith,
+                        contentDescription = null,
+                        tint = SonoraColors.AccentReactive,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = label,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.sp,
+                        color = SonoraColors.TextPrimary,
+                    )
+                    if (selectedElement != CanvasSelection.Background) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable {
+                                    val p = latestProject
+                                    val reset = when (selectedElement) {
+                                        CanvasSelection.Cover -> p.copy(
+                                            media = p.media.copy(coverOffsetX = 0f, coverOffsetY = 0f),
+                                            widgets = p.widgets.copy(turntableOffsetX = 0f, turntableOffsetY = 0f),
+                                        )
+                                        CanvasSelection.TrackCard -> p.copy(
+                                            widgets = p.widgets.copy(trackCardOffsetX = 0f, trackCardOffsetY = -0.34f),
+                                        )
+                                        CanvasSelection.Lyrics -> p.copy(
+                                            lyrics = p.lyrics.copy(offsetX = 0f, offsetY = 0.30f),
+                                        )
+                                        is CanvasSelection.Spectrum -> p.copy(
+                                            spectrumLayers = p.spectrumLayers.map {
+                                                if (it.id == selectedElement.layerId) it.copy(offsetX = 0f, offsetY = 0f) else it
+                                            },
+                                        )
+                                        else -> p
+                                    }
+                                    latestOnUpdate?.invoke(reset)
+                                }
+                                .padding(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CenterFocusWeak,
+                                contentDescription = "Center element",
+                                tint = SonoraColors.TextSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .background(SonoraColors.StatusError.copy(alpha = 0.18f))
+                            .clickable {
+                                onRemoveElement?.invoke(selectedElement)
+                                onSelectElement(CanvasSelection.None)
+                            }
+                            .padding(5.dp)
+                            .testTag("transform_remove_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove $label",
+                            tint = SonoraColors.StatusError,
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }
@@ -655,7 +993,6 @@ private fun VinylTurntableWidget(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val r = min(size.width, size.height) * 0.46f
             drawCircle(Color(0xFF0A0B0E), r, center)
-            // Grooves
             for (i in 1..6) {
                 drawCircle(
                     color = Color.White.copy(alpha = if (i % 2 == 0) 0.08f else 0.03f),
@@ -664,7 +1001,6 @@ private fun VinylTurntableWidget(
                     style = Stroke(width = 1.2f),
                 )
             }
-            // Tonearm sheen
             rotate(degrees = (timeSec * 36f) % 360f, pivot = center) {
                 drawArc(
                     color = Color.White.copy(alpha = 0.14f),

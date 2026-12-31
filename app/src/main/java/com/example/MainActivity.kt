@@ -76,6 +76,7 @@ fun SonoraApp(vm: SonoraViewModel = viewModel()) {
     val preferences by vm.preferences.collectAsStateWithLifecycle()
     val activeProject by vm.activeProject.collectAsStateWithLifecycle()
     val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
+    val loopEnabled by vm.loopEnabled.collectAsStateWithLifecycle()
     val positionMs by vm.positionMs.collectAsStateWithLifecycle()
     val fft by vm.fft.collectAsStateWithLifecycle()
     val timeSec by vm.timeSec.collectAsStateWithLifecycle()
@@ -190,6 +191,7 @@ fun SonoraApp(vm: SonoraViewModel = viewModel()) {
                         project = proj,
                         fft = fft,
                         isPlaying = isPlaying,
+                        loopEnabled = loopEnabled,
                         positionMs = positionMs,
                         timeSec = timeSec,
                         canUndo = canUndo,
@@ -203,6 +205,7 @@ fun SonoraApp(vm: SonoraViewModel = viewModel()) {
                         onUndo = vm::undo,
                         onRedo = vm::redo,
                         onTogglePlay = vm::togglePlay,
+                        onToggleLoop = vm::toggleLoop,
                         onSeek = vm::seekTo,
                         onOpenExport = { showExportModal = true },
                         onPickBackgroundPhoto = {
@@ -243,7 +246,8 @@ fun SonoraApp(vm: SonoraViewModel = viewModel()) {
             durationSec = ((activeProject?.audio?.durationMs ?: 64_000L) / 1000L).toInt(),
             onConfigChange = vm::updateExportConfig,
             onStartExport = {
-                if (exportConfig.runInBackground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val isVideoBg = exportConfig.format == com.example.model.ExportFormat.VIDEO_MP4 && exportConfig.runInBackground
+                if (isVideoBg && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 } else {
                     showExportModal = false

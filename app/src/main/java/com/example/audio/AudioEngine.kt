@@ -114,6 +114,10 @@ class AudioEngine(private val context: Context) {
         }
     }
 
+    fun setLooping(loop: Boolean) {
+        runCatching { mediaPlayer?.isLooping = loop }
+    }
+
     fun play(loop: Boolean = true, ambientNoiseMix: Float = 0.14f) {
         if (_isPlaying.value) return
         _isPlaying.value = true

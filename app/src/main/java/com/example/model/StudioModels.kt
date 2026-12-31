@@ -181,6 +181,7 @@ data class SpectrumLayer(
 data class MediaSettings(
     val backgroundAssetId: String = BundledAsset.OBSIDIAN_AURORA.id,
     val customBackgroundUri: String? = null,
+    val backgroundHidden: Boolean = false,
     val coverAssetId: String = BundledAsset.LOFI_VINYL.id,
     val customCoverUri: String? = null,
     val showCoverFrame: Boolean = true,
@@ -229,7 +230,8 @@ data class LyricSettings(
     val font: LyricFontChoice = LyricFontChoice.SPACE_GROTESK,
     val fontSizeSp: Float = 22f,
     val letterSpacing: Float = 0.02f,
-    val offsetY: Float = 0.30f, // relative to canvas height
+    val offsetX: Float = 0f, // relative to canvas width (-0.45..0.45)
+    val offsetY: Float = 0.30f, // relative to canvas height (-0.45..0.45)
     val showPillBackground: Boolean = false,
     val textColorHex: Long = 0xFFF4F6FA,
     val highlightColorHex: Long = 0xFF00E5C3,
@@ -240,7 +242,10 @@ data class WidgetSettings(
     val showTrackCard: Boolean = true,
     val trackTitle: String = "Midnight Signal",
     val artistName: String = "Sonora Collective",
+    val trackCardOffsetX: Float = 0f,
     val trackCardOffsetY: Float = -0.34f,
+    val turntableOffsetX: Float = 0f,
+    val turntableOffsetY: Float = 0f,
     val progressBarStyle: ProgressBarStyle = ProgressBarStyle.PILL,
     val showTimer: Boolean = true,
     val showRemainingTime: Boolean = false,
@@ -318,14 +323,22 @@ enum class ExportCodec(val label: String, val mimeType: String) {
     HEVC("H.265 / HEVC", "video/hevc"),
 }
 
+enum class ExportFormat(val label: String, val extension: String, val mimeType: String, val category: String) {
+    VIDEO_MP4("Video MP4", "mp4", "video/mp4", "VIDEO"),
+    AUDIO_M4A("Audio M4A", "m4a", "audio/mp4", "AUDIO"),
+    IMAGE_PNG("Image PNG", "png", "image/png", "IMAGE"),
+    IMAGE_JPG("Image JPG", "jpg", "image/jpeg", "IMAGE"),
+}
+
 data class ExportConfig(
+    val format: ExportFormat = ExportFormat.VIDEO_MP4,
     val ratios: Set<AspectRatioPreset> = setOf(AspectRatioPreset.RATIO_16_9),
     val resolution: ExportResolution = ExportResolution.RES_1080P,
     val fps: Int = 30,
     val codec: ExportCodec = ExportCodec.H264,
     val bitrateMbps: Int = 16,
-    val audioBitrateKbps: Int = 256,
-    val audioSampleRateHz: Int = 48000,
+    val audioBitrateKbps: Int = 192,
+    val audioSampleRateHz: Int = 44100,
     val runInBackground: Boolean = true,
     val previewDurationSec: Int = 12, // Quick demo render cap option or full duration
 )
@@ -336,6 +349,7 @@ data class ExportProgressState(
     val isFailed: Boolean = false,
     val progress: Float = 0f,
     val currentRatioLabel: String = "16:9",
+    val outputFormatLabel: String = "MP4",
     val fps: Float = 0f,
     val speedMultiplier: Float = 0f,
     val etaSeconds: Int = 0,

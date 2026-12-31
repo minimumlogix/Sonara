@@ -109,7 +109,7 @@ fun LyricsToolSheet(
 
         when (mode) {
             0 -> {
-                var rawText by remember(lrc.lines.size) { mutableStateOf(LrcSrtParser.toLrc(lrc.lines)) }
+                var rawText by remember(project.id) { mutableStateOf(LrcSrtParser.toLrc(lrc.lines)) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -125,7 +125,7 @@ fun LyricsToolSheet(
                         Text("Import .LRC/.SRT", fontSize = 12.sp)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("On", fontSize = 11.sp, color = SonoraColors.TextSecondary)
+                        Text(if (lrc.enabled) "On" else "Off", fontSize = 11.sp, color = SonoraColors.TextSecondary)
                         Spacer(modifier = Modifier.width(4.dp))
                         Switch(
                             checked = lrc.enabled,
@@ -136,22 +136,43 @@ fun LyricsToolSheet(
                 }
                 OutlinedTextField(
                     value = rawText,
-                    onValueChange = { rawText = it },
-                    label = { Text("Lyrics (.lrc, .srt, or plain lines)") },
+                    onValueChange = { updatedText ->
+                        rawText = updatedText
+                        val parsed = LrcSrtParser.parse(updatedText)
+                        onUpdate(
+                            project.copy(
+                                lyrics = lrc.copy(
+                                    lines = parsed,
+                                    enabled = parsed.isNotEmpty(),
+                                ),
+                            ),
+                        )
+                    },
+                    label = { Text("Lyrics (.lrc, .srt, or plain lines — updates live)") },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp),
+                        .height(148.dp)
+                        .testTag("lyrics_live_editor"),
                 )
-                Button(
-                    onClick = {
-                        val parsed = LrcSrtParser.parse(rawText)
-                        onUpdate(project.copy(lyrics = lrc.copy(lines = parsed, enabled = parsed.isNotEmpty())))
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = SonoraColors.AccentPrimary),
-                    shape = RoundedCornerShape(10.dp),
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Apply Lyrics (${LrcSrtParser.parse(rawText).size} lines)")
+                    Text(
+                        text = "${lrc.lines.size} synced line${if (lrc.lines.size == 1) "" else "s"} • live preview",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = SonoraColors.AccentReactive,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            rawText = LrcSrtParser.toLrc(lrc.lines)
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text("Format LRC", fontSize = 11.sp, color = SonoraColors.TextPrimary)
+                    }
                 }
             }
 
@@ -300,6 +321,13 @@ fun LyricsToolSheet(
                     unit = "sp",
                     decimals = 0,
                     onValueChange = { onUpdate(project.copy(lyrics = lrc.copy(fontSizeSp = it))) },
+                )
+                PrecisionSlider(
+                    label = "Vertical Position",
+                    value = lrc.offsetY,
+                    defaultValue = 0.30f,
+                    range = -0.45f..0.45f,
+                    onValueChange = { onUpdate(project.copy(lyrics = lrc.copy(offsetY = it))) },
                 )
                 PrecisionSlider(
                     label = "Tracking",

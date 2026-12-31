@@ -93,6 +93,10 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
     private var exportJob: Job? = null
     private var saveJob: Job? = null
     private var clockJob: Job? = null
+    private var lastUndoPushMs = 0L
+
+    private val _loopEnabled = MutableStateFlow(true)
+    val loopEnabled: StateFlow<Boolean> = _loopEnabled.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -269,11 +273,15 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateActiveProject(next: SonoraProject) {
         val current = _activeProject.value
+        val now = System.currentTimeMillis()
         if (current != null && current != next) {
-            undoStack.addLast(current)
-            if (undoStack.size > 40) undoStack.removeFirst()
-            redoStack.clear()
-            updateUndoRedoFlags()
+            if (now - lastUndoPushMs > 450L) {
+                undoStack.addLast(current)
+                if (undoStack.size > 40) undoStack.removeFirst()
+                redoStack.clear()
+                updateUndoRedoFlags()
+                lastUndoPushMs = now
+            }
         }
         _activeProject.value = next
 
@@ -284,7 +292,7 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         // Debounced auto-save to local Room DB
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
-            delay(650L)
+            delay(500L)
             repository.saveProject(next)
         }
     }
@@ -321,12 +329,18 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
         updateActiveProject(proj.copy(modulations = proj.modulations.filterNot { it.target == target }))
     }
 
+    fun toggleLoop() {
+        val next = !_loopEnabled.value
+        _loopEnabled.value = next
+        audioEngine.setLooping(next)
+    }
+
     fun togglePlay() {
         if (audioEngine.isPlaying.value) {
             audioEngine.pause()
         } else {
             val mix = _activeProject.value?.audio?.ambientNoiseMix ?: 0.14f
-            audioEngine.play(loop = true, ambientNoiseMix = mix)
+            audioEngine.play(loop = _loopEnabled.value, ambientNoiseMix = mix)
         }
     }
 
@@ -409,23 +423,29 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
             isActive = true,
             progress = 0f,
             currentRatioLabel = cfg.ratios.firstOrNull()?.label ?: proj.aspectRatio.label,
+            outputFormatLabel = cfg.format.extension.uppercase(),
         )
 
         exportJob = viewModelScope.launch {
             try {
-                if (cfg.runInBackground) {
-                    ExportForegroundService.updateProgress(ctx, 0, "Sonora Studio Export", "Preparing hardware encoder…")
+                if (cfg.runInBackground && cfg.format == com.example.model.ExportFormat.VIDEO_MP4) {
+                    ExportForegroundService.updateProgress(ctx, 0, "Sonora Studio Export", "Preparing encoder…")
                 }
-                val outputPath = exportRenderer.renderProject(proj, cfg) { update ->
+                val outputPath = exportRenderer.renderProject(
+                    project = proj,
+                    config = cfg,
+                    snapshotTimeMs = positionMs.value,
+                ) { update ->
                     _exportProgress.value = ExportProgressState(
                         isActive = true,
                         progress = update.progress,
                         currentRatioLabel = update.ratioLabel,
+                        outputFormatLabel = update.formatLabel,
                         fps = update.fps,
                         speedMultiplier = update.speedMultiplier,
                         etaSeconds = update.etaSeconds,
                     )
-                    if (cfg.runInBackground) {
+                    if (cfg.runInBackground && cfg.format == com.example.model.ExportFormat.VIDEO_MP4) {
                         val pct = (update.progress * 100).toInt()
                         ExportForegroundService.updateProgress(
                             ctx,
@@ -439,8 +459,10 @@ class SonoraViewModel(application: Application) : AndroidViewModel(application) 
                     isActive = false,
                     isCompleted = true,
                     progress = 1f,
+                    outputFormatLabel = cfg.format.extension.uppercase(),
                     outputPath = outputPath,
                 )
+                showToast("Saved ${cfg.format.extension.uppercase()}: $outputPath")
             } catch (_: CancellationException) {
                 _exportProgress.value = ExportProgressState()
             } catch (e: Exception) {

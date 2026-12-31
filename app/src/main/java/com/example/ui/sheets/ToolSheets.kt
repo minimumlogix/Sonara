@@ -105,10 +105,31 @@ fun MediaToolSheet(
             }
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (project.media.backgroundHidden) "Background (Hidden)" else "Show Background",
+                fontSize = 13.sp,
+                color = if (project.media.backgroundHidden) SonoraColors.StatusWarning else SonoraColors.TextPrimary,
+            )
+            Switch(
+                checked = !project.media.backgroundHidden,
+                onCheckedChange = { visible ->
+                    onUpdate(project.copy(media = project.media.copy(backgroundHidden = !visible)))
+                },
+                colors = SwitchDefaults.colors(checkedTrackColor = SonoraColors.AccentPrimary),
+            )
+        }
+
         SectionHeader(title = "Offline Library")
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(BundledAsset.entries) { asset ->
-                val selected = project.media.customBackgroundUri == null && project.media.backgroundAssetId == asset.id
+                val selected = !project.media.backgroundHidden &&
+                    project.media.customBackgroundUri == null &&
+                    project.media.backgroundAssetId == asset.id
                 val res = AssetMapper.drawableResFor(asset.id)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -127,6 +148,7 @@ fun MediaToolSheet(
                                     media = project.media.copy(
                                         backgroundAssetId = asset.id,
                                         customBackgroundUri = null,
+                                        backgroundHidden = false,
                                     ),
                                 ),
                             )
@@ -221,18 +243,49 @@ fun SpectrumToolSheet(
     onUpdate: (SonoraProject) -> Unit,
     onOpenModulation: (ModTarget) -> Unit,
 ) {
-    val safeIdx = activeLayerIndex.coerceIn(0, (project.spectrumLayers.size - 1).coerceAtLeast(0))
-    val layer = project.spectrumLayers.getOrNull(safeIdx) ?: return
+    val layers = project.spectrumLayers
+    if (layers.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(SonoraColors.BgSurface)
+                .border(1.dp, SonoraColors.BorderHairline, RoundedCornerShape(12.dp))
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("No spectrum layers active", fontSize = 13.sp, color = SonoraColors.TextSecondary)
+            Button(
+                onClick = {
+                    val created = SpectrumLayer(name = "Spectrum 1", type = SpectrumType.CIRCULAR_RING)
+                    onUpdate(project.copy(spectrumLayers = listOf(created)))
+                    onSelectLayerIndex(0)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = SonoraColors.AccentPrimary),
+            ) {
+                Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Add Spectrum Layer")
+            }
+        }
+        return
+    }
+
+    val safeIdx = activeLayerIndex.coerceIn(0, layers.lastIndex)
+    val layer = layers[safeIdx]
     val boundTargets = project.modulations.map { it.target }.toSet()
 
     fun updateLayer(transform: (SpectrumLayer) -> SpectrumLayer) {
         val next = project.spectrumLayers.toMutableList()
-        next[safeIdx] = transform(next[safeIdx])
-        onUpdate(project.copy(spectrumLayers = next))
+        if (safeIdx in next.indices) {
+            next[safeIdx] = transform(next[safeIdx])
+            onUpdate(project.copy(spectrumLayers = next))
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Multi-layer strip
+        // Dynamically keyed Spectrum Layer Selector Strip + Inline Delete + Quick Add
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -242,27 +295,58 @@ fun SpectrumToolSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                items(project.spectrumLayers.size) { idx ->
-                    val item = project.spectrumLayers[idx]
-                    SelectablePill(
-                        label = "${item.type.shortTag} ${idx + 1}",
-                        selected = idx == safeIdx,
-                        onClick = { onSelectLayerIndex(idx) },
-                        accent = SonoraColors.AccentReactive,
-                    )
+                items(layers, key = { it.id }) { item ->
+                    val idx = layers.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                    val selected = idx == safeIdx
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) SonoraColors.AccentReactiveSoft else SonoraColors.BgSurface)
+                            .border(
+                                1.dp,
+                                if (selected) SonoraColors.AccentReactive else SonoraColors.BorderHairline,
+                                RoundedCornerShape(8.dp),
+                            )
+                            .clickable { onSelectLayerIndex(idx) }
+                            .padding(start = 10.dp, end = if (selected) 4.dp else 10.dp, top = 6.dp, bottom = 6.dp),
+                    ) {
+                        Text(
+                            text = "${item.type.shortTag} ${idx + 1}",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (selected) SonoraColors.AccentReactive else SonoraColors.TextSecondary,
+                        )
+                        if (selected) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = "Remove ${item.name}",
+                                tint = SonoraColors.StatusError,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable {
+                                        val remaining = layers.filterNot { it.id == item.id }
+                                        onUpdate(project.copy(spectrumLayers = remaining))
+                                        onSelectLayerIndex((idx - 1).coerceAtLeast(0))
+                                    },
+                            )
+                        }
+                    }
                 }
             }
             Spacer(modifier = Modifier.width(6.dp))
             IconButton(
                 onClick = {
                     val newLayer = SpectrumLayer(
-                        name = "Spectrum ${project.spectrumLayers.size + 1}",
+                        name = "Spectrum ${layers.size + 1}",
                         type = SpectrumType.LINEAR_BARS,
                         offsetY = 0.22f,
                         opacity = 0.85f,
                     )
-                    onUpdate(project.copy(spectrumLayers = project.spectrumLayers + newLayer))
-                    onSelectLayerIndex(project.spectrumLayers.size)
+                    onUpdate(project.copy(spectrumLayers = layers + newLayer))
+                    onSelectLayerIndex(layers.size)
                 },
             ) {
                 Icon(Icons.Rounded.Add, "Add visualizer layer", tint = SonoraColors.AccentReactive)
